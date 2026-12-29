@@ -19,20 +19,20 @@ pub fn scalar_str(v: std.json.Value) -> str {
 }
 
 pub fn env_name_for(key: str) -> str {
-    let out: str = ""
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
     for c in key.chars() {
         let cp: u32 = c
-        if cp >= 97 && cp <= 122 { std.text.push_byte(mut out, (cp - 32).to_u8()) }
-        else if (cp >= 65 && cp <= 90) || (cp >= 48 && cp <= 57) || cp == 95 { std.text.push_byte(mut out, cp.to_u8()) }
-        else { std.text.push_byte(mut out, 95u8) }
+        if cp >= 97 && cp <= 122 { out.push_byte((cp - 32).to_u8()) }
+        else if (cp >= 65 && cp <= 90) || (cp >= 48 && cp <= 57) || cp == 95 { out.push_byte(cp.to_u8()) }
+        else { out.push_byte(95u8) }
     }
-    out
+    out.to_str() ?? ""
 }
 
 // Tokenizes a plugin executable string like a POSIX shell would for simple quoting/escapes.
 pub fn split_argv(text: str) -> Vec<str> {
     let out: Vec<str> = []
-    let cur: str = ""
+    let cur: std.bytes.Bytes = std.bytes.Bytes.new()
     let quote: u8 = 0
     let have: bool = false
     let chars = std.bytes.of_str(text)
@@ -42,24 +42,24 @@ pub fn split_argv(text: str) -> Vec<str> {
         let b = chars[i]
         if quote != 0 {
             if b == quote { quote = 0 }
-            else if b == 92u8 && quote == 34u8 && i + 1 < n { i += 1; std.text.push_byte(mut cur, chars[i]) }
-            else { std.text.push_byte(mut cur, b) }
+            else if b == 92u8 && quote == 34u8 && i + 1 < n { i += 1; cur.push_byte(chars[i]) }
+            else { cur.push_byte(b) }
         } else if b == 39u8 || b == 34u8 {
             quote = b
             have = true
         } else if b == 92u8 && i + 1 < n {
             i += 1
-            std.text.push_byte(mut cur, chars[i])
+            cur.push_byte(chars[i])
             have = true
         } else if b == 32u8 || b == 9u8 || b == 10u8 {
-            if cur.len() > 0 || have { out.push(cur.clone()); cur.clear(); have = false }
+            if cur.len() > 0 || have { out.push(cur.to_str() ?? ""); cur.clear(); have = false }
         } else {
-            std.text.push_byte(mut cur, b)
+            cur.push_byte(b)
             have = true
         }
         i += 1
     }
-    if cur.len() > 0 || have { out.push(cur.clone()) }
+    if cur.len() > 0 || have { out.push(cur.to_str() ?? "") }
     out
 }
 
@@ -269,6 +269,15 @@ pub fn build_launch_plan(store: Shared<Mutex<SharedState>>, job_in: Job, now_f: 
         while i < parts.len() { args.push(parts[i].clone()); i += 1 }
         job.command = plugin.executable.clone()
     }
+    let uid = plugin.uid.trim()
+    if uid.len() > 0 {
+        let wrapped: Vec<str> = ["-u".clone(), uid.clone(), "--".clone(), program.clone()]
+        for a in args.clone() { wrapped.push(a.clone()) }
+        job.command = "/usr/sbin/runuser ${std.text.join(wrapped.clone(), " ")}".clone()
+        program = "/usr/sbin/runuser".clone()
+        args.clear()
+        for w in wrapped { args.push(w.clone()) }
+    }
     let env = build_job_env(job.clone(), plugin.clone(), job.command.clone())
     let header = if attempt <= 1 {
         "=== skcheduler job ${job.id}: ${job.event_title} (${job.plugin_title}) started ${job.time_start} ===\n"
@@ -401,7 +410,7 @@ pub fn webhook_payload(job: Job, action: str, base_url: str) -> str {
     o.push("base_app_url", jstrv(base_url))
     o.push("job_details_url", jstrv("${base_url}/#JobDetails?id=${job.id}"))
     o.push("edit_event_url", jstrv("${base_url}/#Schedule?sub=edit_event&id=${job.event}"))
-    if action == "job_complete" {
+    if action == "job_complete" || action == "job_launch_failure" {
         o.push("time_end", jf64v(job.time_end))
         o.push("elapsed", jf64v(job.elapsed))
         o.push("code", ji64v(job.code))
@@ -409,7 +418,9 @@ pub fn webhook_payload(job: Job, action: str, base_url: str) -> str {
         o.push("perf", jstrv(job.perf))
         o.push("log_file_size", ju64v(job.log_file_size))
         o.push("pid", ju64v(job.pid))
-        let text = if job.code == 0 {
+        let text = if action == "job_launch_failure" {
+            "Job failed to launch: ${job.event_title} (${job.description})"
+        } else if job.code == 0 {
             "Job completed successfully on ${job.hostname}: ${job.event_title}"
         } else {
             "Job failed on ${job.hostname}: ${job.event_title} (code ${job.code})"
@@ -493,17 +504,17 @@ test "perf_to_string formats objects and strings" {
 
 pub fn split_ws(text: str) -> Vec<str> {
     let out: Vec<str> = []
-    let cur: str = ""
+    let cur: std.bytes.Bytes = std.bytes.Bytes.new()
     let raw = std.bytes.of_str(text)
     for i in 0..raw.len() {
         let b = raw[i]
         if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
-            if cur.len() > 0 { out.push(cur.clone()); cur.clear() }
+            if cur.len() > 0 { out.push(cur.to_str() ?? ""); cur.clear() }
         } else {
-            std.text.push_byte(mut cur, b)
+            cur.push_byte(b)
         }
     }
-    if cur.len() > 0 { out.push(cur.clone()) }
+    if cur.len() > 0 { out.push(cur.to_str() ?? "") }
     out
 }
 

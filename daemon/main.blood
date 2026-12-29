@@ -50,8 +50,7 @@ pub fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.P
         return key_create_mode(data_dir, if title.len() > 0 { title } else { "Admin API key".clone() })
     }
     if mode == "export" || mode == "import" {
-        std.sys.Stdio.eprintln("Data export/import is available through the local API settings and the desktop UI in this build.")
-        return 0
+        return export_import_dispatch(mode.clone(), data_dir.clone(), args.clone())
     }
     if mode != "serve" {
         std.sys.Stdio.eprintln("Unknown command: $mode\n${usage_text()}")
@@ -163,10 +162,24 @@ pub fn initialize_backend(store: Shared<Mutex<SharedState>>, data_dir: str, admi
     let cats0 = try { load_categories()? } catch { _ => return .Err("Failed to load categories".clone()) }
     let plugs0 = try { load_plugins()? } catch { _ => return .Err("Failed to load plugins".clone()) }
     let keys = load_or_seed_api_keys(data_dir.clone(), admin_key)?
-    let history = try { load_history()? } catch { _ => return .Err("Failed to load job history".clone()) }
+    let history0 = try { load_history()? } catch { _ => return .Err("Failed to load job history".clone()) }
     let activity = try { load_activity()? } catch { _ => return .Err("Failed to load activity".clone()) }
     let cursors0 = try { load_cursors()? } catch { _ => return .Err("Failed to load cursors".clone()) }
     let settings = try { load_settings()? } catch { _ => return .Err("Failed to load settings".clone()) }
+    // Expire job history older than job_data_expire_days (0 disables expiry).
+    let history = history0.clone()
+    if settings.job_data_expire_days > 0 && history.len() > 0 {
+        let cutoff = now_secs() - (settings.job_data_expire_days * 86_400u64).to_i64()
+        let keep: Vec<Job> = []
+        for j in history.clone() {
+            if j.time_end.to_i64() >= cutoff || j.time_end == 0.0 {
+                keep.push(j.clone())
+            } else {
+                let _ = try { store_del("history", j.id.clone())?; true } catch { _ => false }
+            }
+        }
+        history = keep
+    }
     let enabled_meta = try { meta_get("scheduler_enabled")? } catch { _ => Option.Some("1".clone()) }
     let scheduler_enabled = match enabled_meta { .Some(v) => v != "0", .None => true }
     let _ = try { store_put("settings", "settings", std.json.encode(settings.clone()))?; true } catch { _ => false }
@@ -250,4 +263,97 @@ pub fn serve_with_store(store: Shared<Mutex<SharedState>>, data_dir: str, port: 
     let why = if init_msg.len() > 0 { init_msg.clone() } else { "Server stopped or could not bind".clone() }
     std.sys.Stdio.eprintln("skchedulerd: $why")
     1
+}
+
+// ---- backup export / import (vital config records; no history or logs) ----
+
+pub fn positional_arg(args: Vec<str>, skip_words: Vec<str>) -> str {
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--data-dir" || a == "--port" || a == "--admin-key" || a == "--title" || a == "--file" || a == "--out" {
+            i += 2u64
+            continue
+        }
+        if a.starts_with("--") || skip_words.contains(a.clone()) { i += 1u64; continue }
+        return a
+    }
+    ""
+}
+
+pub fn export_mode(data_dir: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let out_arg = arg_value(args.clone(), "--file")
+    let target = if out_arg.len() > 0 { out_arg.clone() } else { positional_arg(args.clone(), ["export".clone(), "serve".clone()]) }
+    ensure_dir(data_dir.clone())
+    let db_path = "${data_dir}/skcheduler.db"
+    let done: bool = try {
+        provide { sql.sqlite.Open(db_path, .{ trusted: true }) } {
+            store_init()?
+            let bundle = ExportBundle {
+                exported_at: now_secs().to_u64(),
+                events: load_events()?,
+                categories: load_categories()?,
+                plugins: load_plugins()?,
+                api_keys: load_api_keys()?,
+                settings: load_settings()?,
+            }
+            let json_text = std.json.encode_pretty(bundle)
+            if target.len() > 0 {
+                std.sys.Fs.write(target.clone(), std.bytes.of_str("${json_text}\n"))?
+                std.sys.Stdio.eprintln("Exported configuration to ${target}")
+            } else {
+                std.sys.Stdio.write_out("${json_text}\n")?
+            }
+        }
+        true
+    } catch {
+        _ => false,
+    }
+    if done { 0 } else { std.sys.Stdio.eprintln("skchedulerd: export failed"); 1 }
+}
+
+pub fn import_mode(data_dir: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let src_arg = arg_value(args.clone(), "--file")
+    let source = if src_arg.len() > 0 { src_arg.clone() } else { positional_arg(args.clone(), ["import".clone(), "serve".clone()]) }
+    if source.len() == 0 { std.sys.Stdio.eprintln("usage: skchedulerd import FILE"); return 1 }
+    let text = try { std.sys.Fs.read_text(source.clone())? } catch { _ => "" }
+    if text.trim().len() == 0 { std.sys.Stdio.eprintln("skchedulerd: cannot read import file ${source}"); return 1 }
+    let bundle_opt: Option<ExportBundle> = try {
+        Option.Some(std.json.decode<ExportBundle>(text.clone())?)
+    } catch {
+        std.json.Bad { .. } => Option.None,
+    }
+    let bundle = match bundle_opt { .Some(b) => b, .None => { std.sys.Stdio.eprintln("skchedulerd: invalid export file"); return 1 } }
+    if bundle.format != "skcheduler-export" { std.sys.Stdio.eprintln("skchedulerd: not a skcheduler export file"); return 1 }
+    // Require at least one enabled admin key in the bundle so an import cannot lock everyone out.
+    let mut_admins: u64 = 0
+    for k in bundle.api_keys { if k.enabled && k.privileges.admin { mut_admins += 1 } }
+    if mut_admins == 0 { std.sys.Stdio.eprintln("skchedulerd: export has no enabled administrator API key"); return 1 }
+    ensure_dir(data_dir.clone())
+    let db_path = "${data_dir}/skcheduler.db"
+    let done: bool = try {
+        provide { sql.sqlite.Open(db_path, .{ trusted: true }) } {
+            store_init()?
+            store_clear("event")?
+            store_clear("category")?
+            store_clear("plugin")?
+            store_clear("api_key")?
+            store_clear("cursor")?
+            for e in bundle.events { store_put("event", e.id.clone(), std.json.encode(e))? }
+            for c in bundle.categories { store_put("category", c.id.clone(), std.json.encode(c))? }
+            for p in bundle.plugins { store_put("plugin", p.id.clone(), std.json.encode(p))? }
+            for k in bundle.api_keys { store_put("api_key", k.id.clone(), std.json.encode(k))? }
+            store_put("settings", "settings", std.json.encode(bundle.settings.clone()))?
+            std.sys.Stdio.eprintln("Imported ${bundle.events.len()} events, ${bundle.categories.len()} categories and ${bundle.plugins.len()} plugins. Restart skchedulerd to load them.")
+        }
+        true
+    } catch {
+        _ => false,
+    }
+    if done { 0 } else { std.sys.Stdio.eprintln("skchedulerd: import failed"); 1 }
+}
+
+pub fn export_import_dispatch(mode: str, data_dir: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    if mode == "export" { return export_mode(data_dir, args) }
+    import_mode(data_dir, args)
 }

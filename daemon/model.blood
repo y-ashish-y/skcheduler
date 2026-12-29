@@ -365,3 +365,30 @@ test "plugin param type keyword field encodes as type" {
     let js = std.json.encode(p)
     assert js.contains("\"type\":\"textarea\"")
 }
+
+@derive(std.Json)
+pub struct ExportBundle {
+    pub format: str = "skcheduler-export"
+    pub version: u64 = 1
+    pub exported_at: u64 = 0
+    pub events: Vec<Event> = []
+    pub categories: Vec<Category> = []
+    pub plugins: Vec<Plugin> = []
+    pub api_keys: Vec<ApiKey> = []
+    pub settings: Settings = Settings {}
+}
+
+test "export bundle round-trips" {
+    let b = ExportBundle {
+        exported_at: 42,
+        events: [Event { id: "e1".clone(), title: "One".clone() }],
+        categories: seed_categories(),
+        plugins: seed_plugins(),
+        api_keys: [ApiKey { key: "k".clone(), id: "k".clone(), title: "Key".clone(), privileges: admin_privileges() }],
+    }
+    let text = std.json.encode(b)
+    let back = std.json.decode<ExportBundle>(text) ?? ExportBundle {}
+    assert back.exported_at == 42 && back.events.len() == 1 && back.events[0].title == "One"
+    assert back.api_keys.len() == 1 && back.api_keys[0].privileges.admin == true
+    assert back.plugins.len() == 2 && back.categories.len() == 1
+}

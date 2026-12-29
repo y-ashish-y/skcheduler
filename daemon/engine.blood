@@ -539,7 +539,6 @@ pub fn action_create_api_key(store: Shared<Mutex<SharedState>>, input: std.json.
     let patch = decode_apikey_patch(input)?
     let now = now_secs()
     let key_obj = Shared.with_mutex(store, |mut s: SharedState| -> Result<ApiKey, ApiErr> {
-        let o = std.json.object()
         // ApiKeyPatch holds title/description/enabled/privileges; build with defaults.
         let mut_key: str = j_str(input, "key", "")
         if mut_key.len() == 0 {
@@ -1465,7 +1464,8 @@ pub fn finalize_attempt(store: Shared<Mutex<SharedState>>, job_in: Job, aborted:
         if find_active_index(s, job.id) is .Some(i) { let _ = s.active.remove(i) ?? Job {} }
         s.history.push(job.clone())
         db_put("history", job.id.clone(), std.json.encode(job.clone()))?
-        state_trim_history(mut s)
+        let dropped = state_trim_history_ids(mut s)
+        for di in 0..dropped.len() { db_del("history", dropped[di].clone())? }
         let a = seed_activity(s, "job", "Job ${job.status} (code ${job.code}): ${job.event_title} [${job.id}]")
         s.activity.push(a.clone())
         let cap = s.settings.list_row_max
@@ -1502,7 +1502,8 @@ pub fn fail_launch(store: Shared<Mutex<SharedState>>, job_in: Job, reason: str, 
         if find_active_index(s, job.id) is .Some(i) { let _ = s.active.remove(i) ?? Job {} }
         s.history.push(job.clone())
         db_put("history", job.id.clone(), std.json.encode(job.clone()))?
-        state_trim_history(mut s)
+        let dropped = state_trim_history_ids(mut s)
+        for di in 0..dropped.len() { db_del("history", dropped[di].clone())? }
         let a = seed_activity(s, "job", "Failed to launch job ${job.id}: $reason")
         s.activity.push(a.clone())
         db_put("activity", a.id, std.json.encode(a))?

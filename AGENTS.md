@@ -2,7 +2,7 @@
 
 This is a Blood workspace. Read the Blood skill at `~/.blood/toolchains/v0.0.26/share/skill/SKILL.md` before editing `.blood` files. The installed 0.0.26 skill is authoritative over the website's dev docs when they disagree (for example `ui.app.run` callbacks return `()` in 0.0.26).
 
-Build/test commands go through `scripts/blood-ui.sh` because this machine's `wgpu-native` is not installed under `/usr/local`. Export `PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"` first.
+`scripts/blood-ui.sh` supplies the Blood PATH and overlays wgpu-native into a private `bwrap` namespace for builds when it is not under `/usr/local`. Use it for all Blood commands.
 
 - `scripts/blood-ui.sh test` - run Blood tests
 - `scripts/blood-ui.sh check` / `lint`

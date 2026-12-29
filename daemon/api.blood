@@ -5,29 +5,30 @@ namespace skcheduler.daemon
 // non-zero "code" so existing Cronicle clients handle them.
 
 pub fn url_decode(s: str) -> str {
-    let out: str = ""
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
     let raw = std.bytes.of_str(s)
     let i: u64 = 0
     let n = raw.len()
     while i < n {
         let b = raw[i]
         if b == 43u8 {
-            std.text.push_byte(mut out, 32u8)
+            out.push_byte(32u8)
         } else if b == 37u8 && i + 2 < n {
             let h1 = hex_val(raw[i + 1])
             let h2 = hex_val(raw[i + 2])
             if h1 >= 0 && h2 >= 0 {
-                std.text.push_byte(mut out, (h1 * 16 + h2).to_u8())
+                out.push_byte((h1 * 16 + h2).to_u8())
                 i += 2
             } else {
-                std.text.push_byte(mut out, b)
+                out.push_byte(b)
             }
         } else {
-            std.text.push_byte(mut out, b)
+            out.push_byte(b)
         }
         i += 1
     }
-    out
+    let text: Option<str> = try { Option.Some(out.to_str()?) } catch { _ => Option.None }
+    match text { .Some(t) => t, .None => std.text.from_utf8_lossy(out.view_of()).clone() }
 }
 
 fn hex_val(b: u8) -> i64 {

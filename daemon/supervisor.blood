@@ -182,6 +182,19 @@ pub fn job_input_json(job: Job) -> str {
     o.finish().encode()
 }
 
+
+fn still_q_count(items: Vec<Job>, event_id: str) -> u64 {
+    let n: u64 = 0
+    for j in items { if j.event == event_id { n += 1 } }
+    n
+}
+
+fn new_q_count(items: Vec<Job>, event_id: str) -> u64 {
+    let n: u64 = 0
+    for j in items { if j.event == event_id { n += 1 } }
+    n
+}
+
 pub fn tick_step(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, sql.Db } {
     let now_f = now_secs_f()
     let wall_ms = now_ms()
@@ -341,9 +354,18 @@ pub fn tick_step(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>) ->
                 // try_launch_job already recorded the launch failure in history.
             }
         } else if decision == "queue" {
-            let qj = job.clone()
-            qj.status = "queued".clone()
-            new_q.push(qj)
+            let qlim = Shared.with_mutex(store, |mut s: SharedState| -> u64 {
+                match state_event_index(s, job.event) { .Some(ei) => s.events[ei].queue_max, .None => 0 }
+            })
+            let cur_q = Shared.with_mutex(store, |mut s: SharedState| -> u64 { state_queue_count(s, job.event) + still_q_count(still_q.clone(), job.event.clone()) })
+            let new_qn = new_q_count(new_q.clone(), job.event.clone())
+            if qlim > 0 && cur_q + new_qn >= qlim {
+                let _ = fail_launch(store, job.clone(), "Queue limit reached for event", now_f)
+            } else {
+                let qj = job.clone()
+                qj.status = "queued".clone()
+                new_q.push(qj)
+            }
         } else {
             let _ = fail_launch(store, job.clone(), "Could not launch job: target unavailable, plugin/category disabled, or concurrency limit reached", now_f)
         }

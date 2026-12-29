@@ -1,0 +1,86 @@
+namespace skcheduler.daemon
+
+fn test_store(event: Event) -> Shared<Mutex<SharedState>> {
+    let s = SharedState {
+        events: [event.clone()],
+        categories: seed_categories(),
+        plugins: seed_plugins(),
+        logs_dir: "/tmp/sk-test-logs".clone(),
+    }
+    Shared.new_mutex<SharedState>(s)
+}
+
+test "catch-up queues every missed matching minute" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        store_init()?
+        let minute: i64 = 1_700_000_040i64
+        let e = Event {
+            id: "e1".clone(),
+            title: "Catch up".clone(),
+            catch_up: true,
+            enabled: true,
+            timing: std.json.Value.parse("{}") ?? .Null,
+            timezone: "UTC".clone(),
+            modified: (minute - 120i64).to_u64(),
+        }
+        let store = test_store(e)
+        defer Shared.release_mutex(move store)
+        Shared.with_mutex(store, |mut s: SharedState| { state_set_cursor(mut s, "e1".clone(), minute - 120i64) })
+        scheduler_pass(store, minute)?
+        let pending = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> { s.pending.clone() })
+        assert pending.len() == 2
+        assert pending[0].now == minute - 60i64
+        assert pending[1].now == minute
+        let cur = Shared.with_mutex(store, |mut s: SharedState| -> Option<i64> { state_get_cursor(s, "e1".clone()) })
+        assert cur == .Some(minute)
+    }
+}
+
+test "normal mode skips missed minutes and fires only a matching current minute" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        store_init()?
+        let minute: i64 = 1_700_000_040i64
+        let e = Event {
+            id: "e2".clone(),
+            title: "No catch up".clone(),
+            catch_up: false,
+            enabled: true,
+            timing: std.json.Value.parse("{}") ?? .Null,
+            timezone: "UTC".clone(),
+            modified: (minute - 180i64).to_u64(),
+        }
+        let store = test_store(e)
+        defer Shared.release_mutex(move store)
+        Shared.with_mutex(store, |mut s: SharedState| { state_set_cursor(mut s, "e2".clone(), minute - 180i64) })
+        scheduler_pass(store, minute)?
+        let pending = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> { s.pending.clone() })
+        assert pending.len() == 1
+        assert pending[0].now == minute
+        let cur = Shared.with_mutex(store, |mut s: SharedState| -> Option<i64> { state_get_cursor(s, "e2".clone()) })
+        assert cur == .Some(minute)
+    }
+}
+
+test "disabled scheduler or disabled event creates no jobs" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        store_init()?
+        let minute: i64 = 1_700_000_040i64
+        let e = Event {
+            id: "e3".clone(), title: "Paused".clone(), enabled: true,
+            timing: std.json.Value.parse("{}") ?? .Null, timezone: "UTC".clone(),
+        }
+        let store = test_store(e)
+        defer Shared.release_mutex(move store)
+        Shared.with_mutex(store, |mut s: SharedState| {
+            s.scheduler_enabled = false
+            state_set_cursor(mut s, "e3".clone(), minute - 60i64)
+        })
+        scheduler_pass(store, minute)?
+        let n = Shared.with_mutex(store, |mut s: SharedState| -> u64 { s.pending.len() })
+        assert n == 0
+        Shared.with_mutex(store, |mut s: SharedState| { s.scheduler_enabled = true; s.events[0].enabled = false })
+        scheduler_pass(store, minute)?
+        let n2 = Shared.with_mutex(store, |mut s: SharedState| -> u64 { s.pending.len() })
+        assert n2 == 0
+    }
+}

@@ -167,3 +167,12 @@ UI must still build/run if daemon is down: show connection error and a Retry but
 ## Test contract
 
 `tests/e2e.py` (stdlib only): starts `build/skchedulerd` with a temp data dir and free port plus known `--admin-key`, exercises public API over HTTP, runs shell scripts from temp dir, asserts the features listed in its own docstring. It must not depend on Blood internals and must leave no processes behind.
+
+## Implementation notes (v0.1.0)
+
+- `skchedulerd` is single-threaded around `http.serve_with(..., tick_ms: 100)`: the HTTP API and the tick both run on the server reactor. Shared JSON state lives in one `Shared<Mutex<SharedState>>`. Linear `IoChild` handles live in a tick-owned `Vec.new_linear<Active>()` in `main.blood` and never inside the mutex state. Helpers are split across `daemon/state.blood`, `daemon/storage.blood`, `daemon/engine.blood`, `daemon/runner.blood`, `daemon/supervisor.blood` and `daemon/api.blood`.
+- Pending jobs are admitted on each tick in FIFO order: start if capacity allows, queue when the event has `queue`/`catch_up` (or was already queued) and `queue_max` permits, otherwise record a failed `999` launch. Retries go back to pending with `next_attempt_at`.
+- Resource limits sample `/proc/<pid>/stat` and `/proc/<pid>/statm` every 500 ms for the direct plugin process. CPU is percent of one core; memory is resident bytes. Sustain windows are honoured. Grandchildren are killed on abort/timeout via the child process group, but their CPU/RAM is not yet summed.
+- Webhooks and SMTP use `curl` as a subprocess (bounded with `--max-time`), so the daemon needs no TLS stack of its own. The HTTP Request plugin is a generated POSIX shell helper using `curl`, invoked as the executable for `builtin:http`.
+- The desktop reads `<data-dir>/ui.key` and the API base URL; the bundle launcher (`bin/skcheduler` in `dist/`) auto-starts/reuses `skchedulerd` on a free loopback port 3012–3023 and stops a daemon it started when the window exits. A daemon started separately is reused and left running.
+- All domain validation, timezone checks and SQLite writes happen inside the daemon process. SQLite uses WAL, `trusted: true` for the local data file, and the record store schema above. History is trimmed using `list_row_max`; records older than `job_data_expire_days` are removed at startup.

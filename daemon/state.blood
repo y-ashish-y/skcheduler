@@ -160,6 +160,18 @@ pub fn state_trim_history(mut s: SharedState) {
     }
 }
 
+// Trims history to list_row_max and returns ids of the oldest records removed.
+pub fn state_trim_history_ids(mut s: SharedState) -> Vec<str> {
+    let out: Vec<str> = []
+    let cap = s.settings.list_row_max
+    if cap > 0 && s.history.len() > cap {
+        let drop = s.history.len() - cap
+        for i in 0..drop { out.push(s.history[i].id.clone()) }
+        s.history = s.history.slice(drop, s.history.len())
+    }
+    out
+}
+
 // ---- seeds and lookups ----
 
 pub fn seed_categories() -> Vec<Category> {
