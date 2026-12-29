@@ -1,0 +1,754 @@
+// Cronicle v1 timing model: dimensions, JSON parse/encode, crontab import, matching,
+// timezone-aware next/range search, and human summaries.
+namespace skcheduler.core
+
+/// A timing validation or parsing failure.
+@derive(Eq, Show)
+pub struct TimingError {
+    pub message: str
+}
+
+/// Cronicle v1 timing dimensions. Empty lists mean "all" for that dimension; all
+/// dimensions are ANDed. An absent timing (None) is on-demand only.
+@derive(Eq, Show)
+pub struct Timing {
+    pub years: Vec<u64>
+    pub months: Vec<u64>
+    pub days: Vec<u64>
+    pub weekdays: Vec<u64>
+    pub hours: Vec<u64>
+    pub minutes: Vec<u64>
+}
+
+/// A timing with every dimension unrestricted (fires every minute).
+pub fn Timing.new() -> Timing {
+    Timing {
+        years: Vec.new(),
+        months: Vec.new(),
+        days: Vec.new(),
+        weekdays: Vec.new(),
+        hours: Vec.new(),
+        minutes: Vec.new(),
+    }
+}
+
+/// Alias for [[Timing.new]].
+pub fn Timing.every_minute() -> Timing {
+    Timing.new()
+}
+
+priv fn dim_has(xs: Vec<u64>, value: u64) -> bool {
+    xs.is_empty() || xs.contains(value)
+}
+
+/// True when a dimension list covers its complete fixed domain.
+priv fn normalize_dim(mut xs: Vec<u64>, lo: u64, hi: u64) -> Vec<u64> {
+    xs.sort()
+    let out = Vec.new<u64>()
+    for x in xs {
+        if out.is_empty() || out[out.len() - 1] != x {
+            out.push(x)
+        }
+    }
+    let full = hi - lo + 1
+    if out.len() == full && out[0] == lo && out[out.len() - 1] == hi {
+        out.clear()
+    }
+    out
+}
+
+pub fn matches_civil(
+    t: Timing,
+    year: i64,
+    month: u64,
+    day: u64,
+    weekday: u64,
+    hour: u64,
+    minute: u64,
+) -> bool {
+    if !dim_has(t.months, month) || !dim_has(t.days, day) || !dim_has(t.weekdays, weekday) {
+        return false
+    }
+    if !dim_has(t.hours, hour) || !dim_has(t.minutes, minute) {
+        return false
+    }
+    if t.years.is_empty() {
+        return true
+    }
+    year >= 0 && t.years.contains(year.to_u64())
+}
+
+priv fn dim_to_value(xs: Vec<u64>) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for x in xs {
+        std.buf.push(mut items, std.json.Value.from_u64(x))
+    }
+    std.json.Value.List { items }
+}
+
+/// Encodes a Timing as a JSON object containing only restricted dimensions.
+/// Unrestricted dimensions are omitted; an unrestricted timing encodes as `{}`.
+pub fn timing_to_value(t: Timing) -> std.json.Value {
+    let obj = std.json.object()
+    if !t.years.is_empty() {
+        std.json.ObjectBuilder.push(mut obj, "years", dim_to_value(t.years))
+    }
+    if !t.months.is_empty() {
+        std.json.ObjectBuilder.push(mut obj, "months", dim_to_value(t.months))
+    }
+    if !t.days.is_empty() {
+        std.json.ObjectBuilder.push(mut obj, "days", dim_to_value(t.days))
+    }
+    if !t.weekdays.is_empty() {
+        std.json.ObjectBuilder.push(mut obj, "weekdays", dim_to_value(t.weekdays))
+    }
+    if !t.hours.is_empty() {
+        std.json.ObjectBuilder.push(mut obj, "hours", dim_to_value(t.hours))
+    }
+    if !t.minutes.is_empty() {
+        std.json.ObjectBuilder.push(mut obj, "minutes", dim_to_value(t.minutes))
+    }
+    std.json.ObjectBuilder.finish(move obj)
+}
+
+/// Encodes a Timing as compact JSON text.
+pub fn timing_to_json(t: Timing) -> str {
+    std.json.Value.encode(timing_to_value(t))
+}
+
+priv fn parse_dim_value(
+    name: str,
+    v: std.json.Value,
+    lo: u64,
+    hi: u64,
+) -> Vec<u64> fails { TimingError } {
+    if !std.json.Value.is_array(v) {
+        fail TimingError { message: "timing.$name must be an array of numbers" }
+    }
+    let raw = Vec.new<u64>()
+    let n = std.json.Value.len(v)
+    for i in 0..n {
+        let item = std.json.Value.at_view(v, i)
+        let .Some(iv) = item else {
+            fail TimingError { message: "timing.$name could not be read" }
+        }
+        let num = std.json.Value.as_u64(iv)
+        let .Some(x) = num else {
+            fail TimingError { message: "timing.$name entries must be non-negative integers" }
+        }
+        if x < lo || x > hi {
+            fail TimingError { message: "timing.$name values must be between $lo and $hi" }
+        }
+        raw.push(x)
+    }
+    normalize_dim(mut raw, lo, hi)
+}
+
+priv fn set_dim(mut t: Timing, name: str, v: std.json.Value) fails { TimingError } {
+    if name == "years" {
+        t.years = parse_dim_value(name, v, 1u64, 9999u64)?
+    } else if name == "months" {
+        t.months = parse_dim_value(name, v, 1u64, 12u64)?
+    } else if name == "days" {
+        t.days = parse_dim_value(name, v, 1u64, 31u64)?
+    } else if name == "weekdays" {
+        t.weekdays = parse_dim_value(name, v, 0u64, 6u64)?
+    } else if name == "hours" {
+        t.hours = parse_dim_value(name, v, 0u64, 23u64)?
+    } else if name == "minutes" {
+        t.minutes = parse_dim_value(name, v, 0u64, 59u64)?
+    } else {
+        fail TimingError { message: "unknown timing field: $name" }
+    }
+}
+
+/// Parses a Timing from a JSON value. JSON `null` means on-demand (returns None);
+/// a JSON object returns Some(Timing). An object may contain the dimension arrays
+/// and/or a `"crontab"` string (which cannot be combined with dimensions).
+pub fn parse_timing_value(v: std.json.Value) -> Option<Timing> fails { TimingError } {
+    if std.json.Value.is_null(v) {
+        return .None
+    }
+    if !std.json.Value.is_object(v) {
+        fail TimingError { message: "timing must be a JSON object or null" }
+    }
+    let t = Timing.new()
+    let crontab_text = ""
+    let flags: u64 = 0
+    if v is .Object { keys, values } {
+        let ks: [str] = std.buf.view_of(keys)
+        let vs: [std.json.Value] = std.buf.view_of(values)
+        for i in 0..ks.len() {
+            let key: view str = ks[i]
+            let bit: u64 = if key == "years" {
+                1u64
+            } else if key == "months" {
+                2u64
+            } else if key == "days" {
+                4u64
+            } else if key == "weekdays" {
+                8u64
+            } else if key == "hours" {
+                16u64
+            } else if key == "minutes" {
+                32u64
+            } else if key == "crontab" {
+                64u64
+            } else {
+                fail TimingError { message: "unknown timing field: $key" }
+            }
+            if flags & bit != 0u64 {
+                fail TimingError { message: "duplicate timing field: $key" }
+            }
+            flags |= bit
+            if bit == 64u64 {
+                let parsed = std.json.Value.as_str(vs[i])
+                let .Some(s) = parsed else {
+                    fail TimingError { message: "timing.crontab must be a string" }
+                }
+                crontab_text = s
+            } else {
+                set_dim(mut t, key.to_owned(), vs[i])?
+            }
+        }
+    }
+    if flags & 64u64 != 0u64 {
+        if flags & 63u64 != 0u64 {
+            fail TimingError { message: "timing.crontab cannot be combined with timing dimensions" }
+        }
+        return .Some(crontab_to_timing(crontab_text)?)
+    }
+    .Some(t)
+}
+
+priv fn parse_timing_json_inner(text: str) -> Option<Timing> fails { TimingError } {
+    let v = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => fail TimingError { message: "invalid JSON" },
+    }
+    parse_timing_value(v)?
+}
+
+/// Parses timing JSON text into `Result<Option<Timing>, TimingError>`.
+/// `null` yields Ok(None) (on-demand); `{}` yields Ok(Some(empty)) (every minute).
+pub fn parse_timing_json(text: str) -> Result<Option<Timing>, TimingError> {
+    try parse_timing_json_inner(text)
+}
+
+// --- crontab import ---
+
+@derive(Copy, Eq)
+priv enum CronField {
+    Minute,
+    Hour,
+    Day,
+    Month,
+    Weekday,
+}
+
+priv fn cron_field_name(f: CronField) -> str {
+    match f {
+        .Minute => "minute",
+        .Hour => "hour",
+        .Day => "day-of-month",
+        .Month => "month",
+        .Weekday => "weekday",
+    }
+}
+
+priv fn cron_field_bounds(f: CronField) -> (u64, u64) {
+    match f {
+        .Minute => (0u64, 59u64),
+        .Hour => (0u64, 23u64),
+        .Day => (1u64, 31u64),
+        .Month => (1u64, 12u64),
+        .Weekday => (0u64, 7u64),
+    }
+}
+
+priv fn eq_ascii_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let x: [u8] = a
+    let y: [u8] = b
+    for i in 0..x.len() {
+        let ca = x[i]
+        let cb = y[i]
+        let la: u8 = if ca >= 'A' && ca <= 'Z' { ca + 32u8 } else { ca }
+        let lb: u8 = if cb >= 'A' && cb <= 'Z' { cb + 32u8 } else { cb }
+        if la != lb {
+            return false
+        }
+    }
+    true
+}
+
+priv fn month_name_value(tok: str) -> Option<u64> {
+    let names: [str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun",
+        "jul", "aug", "sep", "oct", "nov", "dec",
+    ]
+    for i in 0..names.len() {
+        if eq_ascii_ci(tok, names[i]) {
+            return .Some(i + 1)
+        }
+    }
+    .None
+}
+
+priv fn weekday_name_value(tok: str) -> Option<u64> {
+    let names: [str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+    for i in 0..names.len() {
+        if eq_ascii_ci(tok, names[i]) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn cron_parse_num(tok: str, f: CronField) -> u64 fails { TimingError } {
+    if tok.is_empty() {
+        fail TimingError { message: "crontab: empty value in ${cron_field_name(f)} field" }
+    }
+    let digits = true
+    let tb: [u8] = tok
+    for i in 0..tb.len() {
+        if tb[i] < '0' || tb[i] > '9' {
+            digits = false
+        }
+    }
+    if digits {
+        let n = try {
+            std.num.parse_u64(tok)?
+        } catch {
+            std.Malformed { .. } => fail TimingError { message: "crontab: bad number '$tok'" },
+            std.Overflow { .. } => fail TimingError { message: "crontab: number '$tok' is too large" },
+        }
+        return n
+    }
+    if f is .Month {
+        let m = month_name_value(tok)
+        if m is .Some(v) {
+            return v
+        }
+    }
+    if f is .Weekday {
+        let w = weekday_name_value(tok)
+        if w is .Some(v) {
+            return v
+        }
+    }
+    fail TimingError { message: "crontab: invalid ${cron_field_name(f)} value '$tok'" }
+}
+
+priv fn cron_parse_step(tok: str) -> u64 fails { TimingError } {
+    if tok.is_empty() {
+        fail TimingError { message: "crontab: empty step" }
+    }
+    let n = try {
+        std.num.parse_u64(tok)?
+    } catch {
+        std.Malformed { .. } => fail TimingError { message: "crontab: invalid step '$tok'" },
+        std.Overflow { .. } => fail TimingError { message: "crontab: invalid step '$tok'" },
+    }
+    if n == 0u64 {
+        fail TimingError { message: "crontab: step must be at least 1" }
+    }
+    n
+}
+
+priv fn cron_parse_term(term: str, f: CronField) -> Vec<u64> fails { TimingError } {
+    if term.is_empty() {
+        fail TimingError { message: "crontab: empty list item in ${cron_field_name(f)} field" }
+    }
+    let (lo, hi) = cron_field_bounds(f)
+    let pieces = term.split("/")
+    if pieces.len() > 2u64 {
+        fail TimingError { message: "crontab: invalid ${cron_field_name(f)} term '$term'" }
+    }
+    let base: str = pieces[0].clone()
+    let step: u64 = if pieces.len() == 2u64 {
+        cron_parse_step(pieces[1])?
+    } else {
+        1u64
+    }
+    let seq = Vec.new<u64>()
+    if base == "*" {
+        for v in lo..=hi {
+            seq.push(v)
+        }
+    } else {
+        let dash = base.split("-")
+        if dash.len() == 1u64 {
+            let a = cron_parse_num(dash[0], f)?
+            if a < lo || a > hi {
+                fail TimingError { message: "crontab: ${cron_field_name(f)} value $a out of range $lo-$hi" }
+            }
+            if step > 1u64 {
+                for v in a..=hi {
+                    seq.push(v)
+                }
+            } else {
+                seq.push(a)
+            }
+        } else if dash.len() == 2u64 {
+            let a = cron_parse_num(dash[0], f)?
+            let b = cron_parse_num(dash[1], f)?
+            if a < lo || a > hi || b < lo || b > hi {
+                fail TimingError { message: "crontab: ${cron_field_name(f)} range out of bounds $lo-$hi" }
+            }
+            if a <= b {
+                for v in a..=b {
+                    seq.push(v)
+                }
+            } else {
+                for v in a..=hi {
+                    seq.push(v)
+                }
+                for v in lo..=b {
+                    seq.push(v)
+                }
+            }
+        } else {
+            fail TimingError { message: "crontab: invalid ${cron_field_name(f)} range '$term'" }
+        }
+    }
+    let out = Vec.new<u64>()
+    if step == 1u64 {
+        for v in seq {
+            out.push(v)
+        }
+    } else {
+        let idx: u64 = 0
+        for v in seq {
+            if idx % step == 0u64 {
+                out.push(v)
+            }
+            idx += 1u64
+        }
+    }
+    out
+}
+
+/// Parses one crontab field into sorted unique values; an empty result means the whole
+/// range was covered (wildcard-equivalent).
+priv fn parse_cron_field(spec: str, f: CronField) -> Vec<u64> fails { TimingError } {
+    if spec.is_empty() {
+        fail TimingError { message: "crontab: empty ${cron_field_name(f)} field" }
+    }
+    let terms = spec.split(",")
+    let raw = Vec.new<u64>()
+    for term in terms {
+        let vals = cron_parse_term(term, f)?
+        for v in vals {
+            raw.push(v)
+        }
+    }
+    if f is .Weekday {
+        let mapped = Vec.new<u64>()
+        for v in raw {
+            if v == 7u64 { mapped.push(0u64) } else { mapped.push(v) }
+        }
+        return normalize_dim(mut mapped, 0u64, 6u64)
+    }
+    let (lo, hi) = cron_field_bounds(f)
+    normalize_dim(mut raw, lo, hi)
+}
+
+/// Converts a 5-field POSIX crontab (`minute hour day-of-month month weekday`) into
+/// Cronicle timing dimensions. Numeric fields, `*`, lists, ranges (including wrap
+/// ranges), steps (`*/n`, `a-b/n`), and month/weekday 3-letter names are accepted.
+/// Seconds fields (6 fields) are rejected. Because Cronicle ANDs day-of-month and
+/// weekday while POSIX ORs them, an expression with both fields non-`*` is rejected
+/// as ambiguous.
+pub fn crontab_to_timing(expr: str) -> Timing fails { TimingError } {
+    let tokens = Vec.new<str>()
+    let sb: [u8] = expr
+    let n = sb.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_cron_ws(sb[i]) {
+            i += 1
+        }
+        if i >= n {
+            break
+        }
+        let start = i
+        while i < n && !is_cron_ws(sb[i]) {
+            i += 1
+        }
+        let tok: view str = expr[start..i]
+        tokens.push(tok.to_owned())
+    }
+    if tokens.len() != 5u64 {
+        if tokens.len() == 6u64 {
+            fail TimingError { message: "crontab with seconds is not supported; expected 5 fields (minute hour day-of-month month weekday)" }
+        }
+        fail TimingError { message: "crontab must have 5 fields (minute hour day-of-month month weekday), got ${tokens.len()}" }
+    }
+    let dom_spec = tokens[2]
+    let dow_spec = tokens[4]
+    if dom_spec != "*" && dow_spec != "*" {
+        fail TimingError { message: "crontab with both day-of-month and weekday restricted is not representable (POSIX OR vs Cronicle AND)" }
+    }
+    let minutes = parse_cron_field(tokens[0], .Minute)?
+    let hours = parse_cron_field(tokens[1], .Hour)?
+    let days = parse_cron_field(dom_spec, .Day)?
+    let months = parse_cron_field(tokens[3], .Month)?
+    let weekdays = parse_cron_field(dow_spec, .Weekday)?
+    Timing {
+        years: Vec.new(),
+        months,
+        days,
+        weekdays,
+        hours,
+        minutes,
+    }
+}
+
+priv fn is_cron_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+/// Result-returning wrapper around [[crontab_to_timing]].
+pub fn try_crontab_to_timing(expr: str) -> Result<Timing, TimingError> {
+    try crontab_to_timing(expr)
+}
+
+// --- timezone-aware matching ---
+
+priv const MAX_SCAN_DAYS: u64 = 1830u64
+
+priv fn first_utc_for_local(tz: time.TimeZone, local_secs: i64) -> Option<i64> {
+    let res = time.TimeZone.resolve_local(tz, local_secs)
+    match res {
+        .Unique(info) => .Some(local_secs - info.offset_secs.to_i64()),
+        .Ambiguous { earlier, .. } => .Some(local_secs - earlier.offset_secs.to_i64()),
+        .Gap { .. } => .None,
+    }
+}
+
+/// Next matching wall-clock minute strictly after `after_unix`, in `tz`.
+/// Nonexistent local times (spring-forward gaps) are skipped. Repeated local times
+/// (fall-back folds) fire once, at their first (earlier) UTC occurrence.
+/// Scans at most ~5 years ahead, then returns None.
+pub fn next_match(t: Timing, after_unix: i64, tz: time.TimeZone) -> Option<i64> {
+    let info = time.TimeZone.offset_at(tz, after_unix)
+    let local_secs = after_unix + info.offset_secs.to_i64()
+    let start_local = floor_div_i64(local_secs, 60) * 60 + 60
+    let start_day = floor_div_i64(start_local, 86400)
+    let first_sod = start_local - start_day * 86400
+    for day_off in 0u64..MAX_SCAN_DAYS {
+        let day_num = start_day + day_off.to_i64()
+        let (year, month, day) = civil_from_day(day_num)
+        let weekday = weekday_from_day(day_num)
+        if !t.years.is_empty() {
+            if year < 0 || !t.years.contains(year.to_u64()) {
+                continue
+            }
+        }
+        if !dim_has(t.months, month) || !dim_has(t.days, day) || !dim_has(t.weekdays, weekday) {
+            continue
+        }
+        let h0: u64 = if day_off == 0u64 { (first_sod / 3600).to_u64() } else { 0u64 }
+        for h in h0..24u64 {
+            if !dim_has(t.hours, h) {
+                continue
+            }
+            let m0: u64 = if day_off == 0u64 && h == h0 {
+                ((first_sod % 3600) / 60).to_u64()
+            } else {
+                0u64
+            }
+            for m in m0..60u64 {
+                if !dim_has(t.minutes, m) {
+                    continue
+                }
+                let lsec = day_num * 86400 + (h * 3600 + m * 60).to_i64()
+                let utc = first_utc_for_local(tz, lsec)
+                if utc is .Some(u) {
+                    if u > after_unix {
+                        return .Some(u)
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Matching minutes strictly after `after_unix` and up to and including `until_unix`,
+/// ascending and deduplicated, at most `limit` entries. Used for catch-up cursors.
+pub fn matching_minutes_between(
+    t: Timing,
+    after_unix: i64,
+    until_unix: i64,
+    tz: time.TimeZone,
+    limit: u64,
+) -> Vec<i64> {
+    let out = Vec.new<i64>()
+    if limit == 0u64 || until_unix <= after_unix {
+        return out
+    }
+    let cursor = after_unix
+    while out.len() < limit {
+        if next_match(t, cursor, tz) is .Some(u) {
+            if u > until_unix {
+                break
+            }
+            out.push(u)
+            cursor = u
+        } else {
+            break
+        }
+    }
+    out
+}
+
+// --- summaries ---
+
+priv fn weekday_short(d: u64) -> str {
+    match d {
+        0u64 => "Sun",
+        1u64 => "Mon",
+        2u64 => "Tue",
+        3u64 => "Wed",
+        4u64 => "Thu",
+        5u64 => "Fri",
+        6u64 => "Sat",
+        _ => "?",
+    }
+}
+
+priv fn push_u64_list(mut out: str, xs: Vec<u64>) {
+    out.push("[")
+    for i in 0..xs.len() {
+        if i > 0u64 {
+            out.push(", ")
+        }
+        std.text.push_u64(mut out, xs[i])
+    }
+    out.push("]")
+}
+
+priv fn push_weekday_list(mut out: str, xs: Vec<u64>) {
+    out.push("[")
+    for i in 0..xs.len() {
+        if i > 0u64 {
+            out.push(", ")
+        }
+        out.push(weekday_short(xs[i]))
+    }
+    out.push("]")
+}
+
+priv fn push_hhmm(mut out: str, h: u64, m: u64) {
+    if h < 10 { out.push("0") }
+    std.text.push_u64(mut out, h)
+    out.push(":")
+    if m < 10 { out.push("0") }
+    std.text.push_u64(mut out, m)
+}
+
+priv fn push_minute_suffix(mut out: str, m: u64) {
+    out.push(":")
+    if m < 10 { out.push("0") }
+    std.text.push_u64(mut out, m)
+}
+
+/// Human-readable timing summary. Absent timing is "On demand"; an unrestricted
+/// timing is "Every minute".
+pub fn timing_summary(timing: Option<Timing>) -> str {
+    let .Some(t) = timing else {
+        return "On demand"
+    }
+    let has_date = !t.years.is_empty() || !t.months.is_empty() || !t.days.is_empty()
+        || !t.weekdays.is_empty()
+    let date_part = ""
+    if !t.years.is_empty() {
+        date_part.push("Years ")
+        push_u64_list(mut date_part, t.years)
+    }
+    if !t.months.is_empty() {
+        if !date_part.is_empty() { date_part.push(", ") }
+        date_part.push("Months ")
+        push_u64_list(mut date_part, t.months)
+    }
+    if !t.days.is_empty() {
+        if !date_part.is_empty() { date_part.push(", ") }
+        date_part.push("Days ")
+        push_u64_list(mut date_part, t.days)
+    }
+    if !t.weekdays.is_empty() {
+        if !date_part.is_empty() { date_part.push(", ") }
+        date_part.push("Weekdays ")
+        push_weekday_list(mut date_part, t.weekdays)
+    }
+
+    let time_part = ""
+    if t.hours.is_empty() && t.minutes.is_empty() {
+        time_part.push("every minute")
+    } else if t.hours.is_empty() {
+        time_part.push("every hour at ")
+        for i in 0..t.minutes.len() {
+            if i > 0u64 { time_part.push(", ") }
+            push_minute_suffix(mut time_part, t.minutes[i])
+        }
+    } else if t.minutes.is_empty() {
+        time_part.push("every minute during hours ")
+        for i in 0..t.hours.len() {
+            if i > 0u64 { time_part.push(", ") }
+            if t.hours[i] < 10 { time_part.push("0") }
+            std.text.push_u64(mut time_part, t.hours[i])
+        }
+    } else {
+        let combos = t.hours.len() * t.minutes.len()
+        if combos <= 8u64 {
+            time_part.push("at ")
+            let first = true
+            for h in t.hours {
+                for m in t.minutes {
+                    if !first { time_part.push(", ") }
+                    first = false
+                    push_hhmm(mut time_part, h, m)
+                }
+            }
+        } else {
+            time_part.push("at hours ")
+            push_u64_list(mut time_part, t.hours)
+            time_part.push(" minutes ")
+            push_u64_list(mut time_part, t.minutes)
+        }
+    }
+
+    let out = ""
+    if has_date {
+        out.push(date_part)
+        out.push(" ")
+        out.push(time_part)
+    } else if t.hours.is_empty() && t.minutes.is_empty() {
+        out.push("Every minute")
+    } else if t.hours.is_empty() {
+        out.push("Every hour at ")
+        for i in 0..t.minutes.len() {
+            if i > 0u64 { out.push(", ") }
+            push_minute_suffix(mut out, t.minutes[i])
+        }
+    } else if t.minutes.is_empty() {
+        out.push("Every minute during hours ")
+        for i in 0..t.hours.len() {
+            if i > 0u64 { out.push(", ") }
+            if t.hours[i] < 10 { out.push("0") }
+            std.text.push_u64(mut out, t.hours[i])
+        }
+    } else if t.hours.len() == 1u64 && t.minutes.len() == 1u64 {
+        out.push("Daily at ")
+        push_hhmm(mut out, t.hours[0], t.minutes[0])
+    } else {
+        out.push("Daily ")
+        out.push(time_part)
+    }
+    out
+}

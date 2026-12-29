@@ -1,0 +1,158 @@
+// Timezone-aware civil time helpers, timezone loading/validation, and local formatting.
+namespace skcheduler.core
+
+/// Local civil date/time parts for an instant in a timezone.
+@derive(Copy, Eq, Show)
+pub struct LocalParts {
+    pub year: i64
+    pub month: u64
+    pub day: u64
+    pub weekday: u64
+    pub hour: u64
+    pub minute: u64
+    pub second: u64
+    pub offset_secs: i32
+}
+
+/// Floor division for a positive divisor (Blood `/` truncates toward zero).
+priv fn floor_div_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r != 0 && a < 0 { q - 1 } else { q }
+}
+
+priv fn floor_mod_i64(a: i64, b: i64) -> i64 {
+    let d = floor_div_i64(a, b)
+    a - d * b
+}
+
+/// Days since 1970-01-01 -> proleptic Gregorian (year, month, day).
+priv fn civil_from_day(days: i64) -> (i64, u64, u64) {
+    let z = days + 719468
+    let era = floor_div_i64(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y_adj: i64 = if m <= 2 { 1 } else { 0 }
+    (y + y_adj, m.to_u64(), d.to_u64())
+}
+
+/// Days since 1970-01-01 -> weekday with Sunday=0.
+priv fn weekday_from_day(days: i64) -> u64 {
+    floor_mod_i64(days + 4, 7).to_u64()
+}
+
+/// Returns local civil parts for `unix_secs` in `tz`.
+pub fn local_parts(unix_secs: i64, tz: time.TimeZone) -> LocalParts {
+    let info = time.TimeZone.offset_at(tz, unix_secs)
+    let offset = info.offset_secs.to_i64()
+    let local_secs = unix_secs + offset
+    let days = floor_div_i64(local_secs, 86400)
+    let sod = local_secs - days * 86400
+    let (year, month, day) = civil_from_day(days)
+    LocalParts {
+        year,
+        month,
+        day,
+        weekday: weekday_from_day(days),
+        hour: (sod / 3600).to_u64(),
+        minute: ((sod % 3600) / 60).to_u64(),
+        second: (sod % 60).to_u64(),
+        offset_secs: info.offset_secs,
+    }
+}
+
+/// Pure syntactic check of an IANA timezone name (does not touch the filesystem).
+pub fn timezone_name_valid(name: str) -> bool {
+    time.is_valid_zone_name(name)
+}
+
+/// Loads a system IANA timezone, converting loader failures to [[TimingError]].
+pub fn load_timezone(name: str) -> time.TimeZone needs { std.sys.Fs } fails { TimingError } {
+    if !time.is_valid_zone_name(name) {
+        fail TimingError { message: "invalid timezone name: $name" }
+    }
+    let tz = try {
+        time.load_system(name)?
+    } catch {
+        time.TzError { .. } => fail TimingError { message: "invalid timezone: $name" },
+        std.sys.IoError { .. } => fail TimingError { message: "unknown timezone: $name" },
+    }
+    tz
+}
+
+/// True when `name` is a syntactically valid IANA name present in the system zoneinfo db.
+pub fn timezone_valid(name: str) -> bool needs { std.sys.Fs } {
+    if !time.is_valid_zone_name(name) {
+        return false
+    }
+    let ok = try {
+        let _ = time.load_system(name)?
+        true
+    } catch {
+        time.TzError { .. } => false,
+        std.sys.IoError { .. } => false,
+    }
+    ok
+}
+
+priv fn push_pad2(mut out: str, n: u64) {
+    if n < 10 { out.push("0") }
+    std.text.push_u64(mut out, n)
+}
+
+priv fn push_pad4(mut out: str, n: u64) {
+    if n < 1000 { out.push("0") }
+    if n < 100 { out.push("0") }
+    if n < 10 { out.push("0") }
+    std.text.push_u64(mut out, n)
+}
+
+priv fn push_year(mut out: str, year: i64) {
+    if year < 0 {
+        out.push("-")
+        push_pad4(mut out, (-year).to_u64())
+    } else {
+        push_pad4(mut out, year.to_u64())
+    }
+}
+
+/// Formats an instant as RFC 3339-like local time, e.g. `2024-03-10T01:30:00-05:00`
+/// (`Z` when the zone offset is zero).
+pub fn format_local(unix_secs: i64, tz: time.TimeZone) -> str {
+    let p = local_parts(unix_secs, tz)
+    let out = ""
+    push_year(mut out, p.year)
+    out.push("-")
+    push_pad2(mut out, p.month)
+    out.push("-")
+    push_pad2(mut out, p.day)
+    out.push("T")
+    push_pad2(mut out, p.hour)
+    out.push(":")
+    push_pad2(mut out, p.minute)
+    out.push(":")
+    push_pad2(mut out, p.second)
+    if p.offset_secs == 0i32 {
+        out.push("Z")
+    } else {
+        let off = p.offset_secs.to_i64()
+        if off < 0 {
+            out.push("-")
+            let ab = -off
+            push_pad2(mut out, (ab / 3600).to_u64())
+            out.push(":")
+            push_pad2(mut out, ((ab % 3600) / 60).to_u64())
+        } else {
+            out.push("+")
+            push_pad2(mut out, (off / 3600).to_u64())
+            out.push(":")
+            push_pad2(mut out, ((off % 3600) / 60).to_u64())
+        }
+    }
+    out
+}

@@ -1,0 +1,46 @@
+// Small deterministic id and validation helpers shared by daemon and UI.
+namespace skcheduler.core
+
+/// SplitMix64 step returning an updated state through `mut` plus the mixed output.
+@overflow(wrap)
+priv fn splitmix_next(mut state: u64) -> u64 {
+    state = state + 0x9E3779B97F4A7C15u64
+    let z = state
+    let z1 = (z ^ (z >> 30u64)) * 0xBF58476D1CE4E5B9u64
+    let z2 = (z1 ^ (z1 >> 27u64)) * 0x94D049BB133111EBu64
+    z2 ^ (z2 >> 31u64)
+}
+
+/// Deterministic lowercase hex id of `len` characters derived from `seed`.
+/// Use 8 for events/categories/plugins; the daemon prefixes job ids with "j".
+pub fn random_id(seed: u64, len: u64) -> str {
+    if len == 0u64 {
+        return ""
+    }
+    let hex: [u8] = "0123456789abcdef"
+    let out = ""
+    let state = seed
+    while out.len() < len {
+        let word = splitmix_next(mut state)
+        for j in 0u64..16u64 {
+            if out.len() >= len {
+                break
+            }
+            let shift = (15u64 - j) * 4u64
+            let nib = (word >> shift) & 15u64
+            let b = hex[nib]
+            if b < 128u8 {
+                std.text.push_byte(mut out, b)
+            }
+        }
+    }
+    out
+}
+
+/// True for a non-empty (after trimming) title of at most 255 UTF-8 bytes.
+pub fn title_valid(title: str) -> bool {
+    if title.trim().is_empty() {
+        return false
+    }
+    title.len() <= 255u64
+}
