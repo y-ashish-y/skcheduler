@@ -1508,7 +1508,9 @@ pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http
             app.jobs_tab = .Completed
             load_jobs(mut app)
         }
-        .NewEvent => { open_event_editor_new(mut app) }
+        .NewEvent => {
+            if !(app.screen is .EventEditor) { open_event_editor_new(mut app) }
+        }
         .EditEvent { id } => { open_event_editor_existing(mut app, id) }
         .RunEvent { id } => {
             let r = call_api(mut app, "run_event", json_join([kv_str("id", id)]))

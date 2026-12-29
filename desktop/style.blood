@@ -1,0 +1,863 @@
+/// Visual language: color tokens, Lucide-style vector icons, and custom controls.
+namespace skcheduler.desktop
+
+// ---- color tokens ----
+
+fn c_canvas() -> ui.Color { ui.Color.from_rgb(0x0B0C0Eu32, 1.0) }
+fn c_sidebar() -> ui.Color { ui.Color.from_rgb(0x111215u32, 1.0) }
+fn c_card() -> ui.Color { ui.Color.from_rgb(0x15171Bu32, 1.0) }
+fn c_card_top() -> ui.Color { ui.Color.from_rgb(0x191C22u32, 1.0) }
+fn c_panel_top() -> ui.Color { ui.Color.from_rgb(0x181B20u32, 1.0) }
+fn c_input() -> ui.Color { ui.Color.from_rgb(0x0F1115u32, 1.0) }
+fn c_hover() -> ui.Color { ui.Color.from_rgb(0x1C1F25u32, 1.0) }
+fn c_pressed() -> ui.Color { ui.Color.from_rgb(0x23272Fu32, 1.0) }
+fn c_text() -> ui.Color { ui.Color.from_rgb(0xF3F4F6u32, 1.0) }
+fn c_text2() -> ui.Color { ui.Color.from_rgb(0x9CA3AFu32, 1.0) }
+fn c_muted() -> ui.Color { ui.Color.from_rgb(0x6B7280u32, 1.0) }
+fn c_accent() -> ui.Color { ui.Color.from_rgb(0x5E6AD2u32, 1.0) }
+fn c_accent_hi() -> ui.Color { ui.Color.from_rgb(0x6C78E0u32, 1.0) }
+fn c_accent_ink() -> ui.Color { ui.Color.from_rgb(0x8B95F5u32, 1.0) }
+fn c_success() -> ui.Color { ui.Color.from_rgb(0x22C55Eu32, 1.0) }
+fn c_info() -> ui.Color { ui.Color.from_rgb(0x60A5FAu32, 1.0) }
+fn c_warn() -> ui.Color { ui.Color.from_rgb(0xF59E0Bu32, 1.0) }
+fn c_danger() -> ui.Color { ui.Color.from_rgb(0xEF4444u32, 1.0) }
+fn c_white(a: f32) -> ui.Color { ui.Color.from_rgb(0xFFFFFFu32, a) }
+fn c_border() -> ui.Color { c_white(0.07) }
+fn c_border_soft() -> ui.Color { c_white(0.06) }
+fn c_border_strong() -> ui.Color { c_white(0.12) }
+fn c_tint(ink: ui.Color, a: f32) -> ui.Color { ui.Color.over_srgb(c_card(), ink, a) }
+fn c_tint_on(base: ui.Color, ink: ui.Color, a: f32) -> ui.Color { ui.Color.over_srgb(base, ink, a) }
+
+fn fast() -> ui.Transition {
+    ui.Transition.Curve(motion.Spring { duration: 0.15, bounce: 0.0 })
+}
+
+// ---- typography styles ----
+
+fn st_text(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+}
+
+fn st_mono(mut v: ui.View<Msg>, size: f32, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font { tabular_digits: true, ..ui.Font.sized(size, ui.FACE_MONO) }
+        color: .Some(color)
+    })
+}
+
+fn st_micro(mut v: ui.View<Msg>, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font { letter_spacing: 0.66, ..ui.Font.sized(11.0, ui.FACE_MEDIUM) }
+        color: .Some(color)
+    })
+}
+
+fn st_label(mut v: ui.View<Msg>, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font { letter_spacing: 0.55, ..ui.Font.sized(11.0, ui.FACE_MEDIUM) }
+        color: .Some(color)
+    })
+}
+
+fn st_heading(mut v: ui.View<Msg>, size: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font { letter_spacing: -0.02 * size, ..ui.Font.sized(size, ui.FACE_SEMIBOLD) }
+        color: .Some(c_text())
+    })
+}
+
+// ---- surfaces ----
+
+fn card_style() -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.all(18.0)
+        radius: 10.0
+        gradient: .Some(ui.Gradient { from: c_panel_top(), to: c_card(), vertical: true, rim_alpha: 0.0 })
+        border_w: 1.0
+        border: .Some(c_border())
+    }
+}
+
+fn kpi_style() -> ui.Style {
+    ui.Style {
+        pad: ui.Insets { left: 18.0, top: 16.0, right: 18.0, bottom: 16.0 }
+        radius: 10.0
+        gradient: .Some(ui.Gradient { from: c_card_top(), to: c_card(), vertical: true, rim_alpha: 0.0 })
+        border_w: 1.0
+        border: .Some(c_border())
+    }
+}
+
+fn strip_style(active: bool) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(14.0, 10.0)
+        radius: 10.0
+        bg: .Some(if active { c_tint_on(c_canvas(), c_accent(), 0.06) } else { c_card() })
+        border_w: 1.0
+        border: .Some(if active { c_accent().with_alpha(0.25) } else { c_border_soft() })
+        transition: fast()
+    }
+}
+
+fn row_style() -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0)
+        radius: 8.0
+        bg: .Some(c_card())
+        hover_bg: .Some(c_hover())
+        transition: fast()
+    }
+}
+
+fn table_head_style() -> ui.Style {
+    ui.Style {
+        pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 6.0 }
+        radius: 6.0
+        bg: .Some(ui.Color.clear())
+    }
+}
+
+fn input_style() -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0)
+        radius: 6.0
+        bg: .Some(c_input())
+        hover_bg: .Some(c_tint_on(c_input(), c_white(1.0), 0.03))
+        border_w: 1.0
+        border: .Some(c_border_strong())
+        hover_border: .Some(c_white(0.18))
+        color: .Some(c_text())
+        transition: fast()
+    }
+}
+
+// ---- icons (Lucide-style 24x24 geometry) ----
+
+@derive(Copy, Eq) pub enum Icon {
+    Dashboard
+    CalendarClock
+    PlayCircle
+    FolderKanban
+    Puzzle
+    Activity
+    KeyRound
+    Settings
+    RotateCw
+    Plus
+    Trash2
+    PauseCircle
+    Play
+    Clock
+    CheckCircle
+    AlertTriangle
+    Gauge
+    Layers
+    Square
+    X
+    Check
+    Info
+    ArrowLeft
+    ArrowRight
+    ChevronDown
+    ChevronRight
+    BarChart
+    Inbox
+    Terminal
+    Circle
+    Sliders
+    Shield
+    Bolt
+}
+
+fn ip(x: f32, y: f32, s: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * s / 24.0, y * s / 24.0)
+}
+
+fn iline(mut c: ui.canvas.Ctx, s: f32, x1: f32, y1: f32, x2: f32, y2: f32, st: ui.canvas.StrokeStyle) {
+    c.line(ip(x1, y1, s), ip(x2, y2, s), st)
+}
+
+fn iarc(mut c: ui.canvas.Ctx, s: f32, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, st: ui.canvas.StrokeStyle) {
+    c.arc(ip(cx, cy, s), r * s / 24.0, a0, a1, st)
+}
+
+fn icircle(mut c: ui.canvas.Ctx, s: f32, cx: f32, cy: f32, r: f32, st: ui.canvas.StrokeStyle) {
+    iarc(mut c, s, cx, cy, r, 0.0, 6.2831855, st)
+}
+
+fn irect(mut c: ui.canvas.Ctx, s: f32, x: f32, y: f32, w: f32, h: f32, r: f32, st: ui.canvas.StrokeStyle) {
+    let pi: f32 = 3.14159265
+    if r <= 0.0 {
+        iline(mut c, s, x, y, x + w, y, st)
+        iline(mut c, s, x + w, y, x + w, y + h, st)
+        iline(mut c, s, x + w, y + h, x, y + h, st)
+        iline(mut c, s, x, y + h, x, y, st)
+    } else {
+        iline(mut c, s, x + r, y, x + w - r, y, st)
+        iline(mut c, s, x + w, y + r, x + w, y + h - r, st)
+        iline(mut c, s, x + w - r, y + h, x + r, y + h, st)
+        iline(mut c, s, x, y + h - r, x, y + r, st)
+        iarc(mut c, s, x + r, y + r, r, pi, pi * 1.5, st)
+        iarc(mut c, s, x + w - r, y + r, r, pi * 1.5, pi * 2.0, st)
+        iarc(mut c, s, x + w - r, y + h - r, r, 0.0, pi * 0.5, st)
+        iarc(mut c, s, x + r, y + h - r, r, pi * 0.5, pi, st)
+    }
+}
+
+fn icon_paint(mut c: ui.canvas.Ctx, kind: Icon, s: f32, ink: ui.Color) {
+    let sw: f32 = std.num.clamp<f32>(s * 0.085, 1.25, 1.9)
+    let st = ui.canvas.StrokeStyle { width: sw, ink, caps: ui.CAP_ROUND }
+    let pi: f32 = 3.14159265
+    match kind {
+        Icon.Dashboard => {
+            irect(mut c, s, 3.0, 3.0, 7.0, 9.0, 1.6, st)
+            irect(mut c, s, 14.0, 3.0, 7.0, 5.0, 1.6, st)
+            irect(mut c, s, 14.0, 12.0, 7.0, 9.0, 1.6, st)
+            irect(mut c, s, 3.0, 16.0, 7.0, 5.0, 1.6, st)
+        }
+        Icon.CalendarClock => {
+            irect(mut c, s, 3.0, 4.5, 16.0, 15.5, 2.0, st)
+            iline(mut c, s, 7.5, 2.5, 7.5, 6.5, st)
+            iline(mut c, s, 14.5, 2.5, 14.5, 6.5, st)
+            iline(mut c, s, 3.0, 9.5, 15.0, 9.5, st)
+            icircle(mut c, s, 17.0, 17.0, 4.2, st)
+            iline(mut c, s, 17.0, 14.8, 17.0, 17.0, st)
+            iline(mut c, s, 17.0, 17.0, 18.7, 18.2, st)
+        }
+        Icon.PlayCircle => {
+            icircle(mut c, s, 12.0, 12.0, 9.5, st)
+            iline(mut c, s, 10.2, 8.2, 15.8, 12.0, st)
+            iline(mut c, s, 15.8, 12.0, 10.2, 15.8, st)
+            iline(mut c, s, 10.2, 15.8, 10.2, 8.2, st)
+        }
+        Icon.FolderKanban => {
+            iline(mut c, s, 3.0, 20.0, 3.0, 5.5, st)
+            iline(mut c, s, 3.0, 5.5, 9.0, 5.5, st)
+            iline(mut c, s, 9.0, 5.5, 11.2, 8.5, st)
+            iline(mut c, s, 11.2, 8.5, 21.0, 8.5, st)
+            iline(mut c, s, 21.0, 8.5, 21.0, 20.0, st)
+            iline(mut c, s, 21.0, 20.0, 3.0, 20.0, st)
+            iline(mut c, s, 8.0, 12.0, 8.0, 16.5, st)
+            iline(mut c, s, 12.0, 12.0, 12.0, 14.5, st)
+            iline(mut c, s, 16.0, 12.0, 16.0, 17.5, st)
+        }
+        Icon.Puzzle => {
+            iline(mut c, s, 4.0, 6.5, 9.0, 6.5, st)
+            iarc(mut c, s, 11.0, 6.5, 2.0, pi, pi * 2.0, st)
+            iline(mut c, s, 13.0, 6.5, 20.0, 6.5, st)
+            iline(mut c, s, 20.0, 6.5, 20.0, 10.0, st)
+            iarc(mut c, s, 20.0, 12.0, 2.0, -pi * 0.5, pi * 0.5, st)
+            iline(mut c, s, 20.0, 14.0, 20.0, 20.0, st)
+            iline(mut c, s, 20.0, 20.0, 4.0, 20.0, st)
+            iline(mut c, s, 4.0, 20.0, 4.0, 6.5, st)
+        }
+        Icon.Activity => {
+            iline(mut c, s, 2.5, 12.0, 6.2, 12.0, st)
+            iline(mut c, s, 6.2, 12.0, 9.0, 4.0, st)
+            iline(mut c, s, 9.0, 4.0, 15.0, 20.0, st)
+            iline(mut c, s, 15.0, 20.0, 17.8, 12.0, st)
+            iline(mut c, s, 17.8, 12.0, 21.5, 12.0, st)
+        }
+        Icon.KeyRound => {
+            icircle(mut c, s, 15.0, 6.5, 4.5, st)
+            iline(mut c, s, 15.0, 11.0, 15.0, 21.0, st)
+            iline(mut c, s, 15.0, 16.5, 18.2, 16.5, st)
+            iline(mut c, s, 15.0, 20.5, 17.4, 20.5, st)
+        }
+        Icon.Settings => {
+            icircle(mut c, s, 12.0, 12.0, 3.0, st)
+            icircle(mut c, s, 12.0, 12.0, 6.3, st)
+            for k in 0..8u64 {
+                let a: f32 = k.to_f32() * pi * 0.25
+                let ca: f32 = std.f32.cos(a)
+                let sa: f32 = std.f32.sin(a)
+                iline(mut c, s, 12.0 + ca * 6.3, 12.0 + sa * 6.3, 12.0 + ca * 8.6, 12.0 + sa * 8.6, st)
+            }
+        }
+        Icon.RotateCw => {
+            iarc(mut c, s, 12.0, 12.0, 8.0, 0.0, pi * 1.5, st)
+            iline(mut c, s, 20.0, 4.0, 20.0, 9.0, st)
+            iline(mut c, s, 20.0, 9.0, 15.0, 9.0, st)
+        }
+        Icon.Plus => {
+            iline(mut c, s, 12.0, 5.0, 12.0, 19.0, st)
+            iline(mut c, s, 5.0, 12.0, 19.0, 12.0, st)
+        }
+        Icon.Trash2 => {
+            iline(mut c, s, 3.5, 6.5, 20.5, 6.5, st)
+            iline(mut c, s, 9.0, 6.5, 9.0, 4.0, st)
+            iline(mut c, s, 9.0, 4.0, 15.0, 4.0, st)
+            iline(mut c, s, 15.0, 4.0, 15.0, 6.5, st)
+            iline(mut c, s, 5.5, 6.5, 6.5, 20.0, st)
+            iline(mut c, s, 6.5, 20.0, 17.5, 20.0, st)
+            iline(mut c, s, 17.5, 20.0, 18.5, 6.5, st)
+            iline(mut c, s, 10.0, 11.0, 10.0, 16.5, st)
+            iline(mut c, s, 14.0, 11.0, 14.0, 16.5, st)
+        }
+        Icon.PauseCircle => {
+            icircle(mut c, s, 12.0, 12.0, 9.5, st)
+            iline(mut c, s, 10.0, 9.0, 10.0, 15.0, st)
+            iline(mut c, s, 14.0, 9.0, 14.0, 15.0, st)
+        }
+        Icon.Play => {
+            iline(mut c, s, 6.5, 4.5, 20.0, 12.0, st)
+            iline(mut c, s, 20.0, 12.0, 6.5, 19.5, st)
+            iline(mut c, s, 6.5, 19.5, 6.5, 4.5, st)
+        }
+        Icon.Clock => {
+            icircle(mut c, s, 12.0, 12.0, 9.5, st)
+            iline(mut c, s, 12.0, 7.0, 12.0, 12.0, st)
+            iline(mut c, s, 12.0, 12.0, 15.6, 14.1, st)
+        }
+        Icon.CheckCircle => {
+            icircle(mut c, s, 12.0, 12.0, 9.5, st)
+            iline(mut c, s, 8.0, 12.4, 11.0, 15.3, st)
+            iline(mut c, s, 11.0, 15.3, 16.0, 9.3, st)
+        }
+        Icon.AlertTriangle => {
+            iline(mut c, s, 12.0, 3.5, 21.5, 19.5, st)
+            iline(mut c, s, 21.5, 19.5, 2.5, 19.5, st)
+            iline(mut c, s, 2.5, 19.5, 12.0, 3.5, st)
+            iline(mut c, s, 12.0, 9.0, 12.0, 13.6, st)
+            iline(mut c, s, 12.0, 16.8, 12.05, 16.9, st)
+        }
+        Icon.Gauge => {
+            iarc(mut c, s, 12.0, 14.0, 9.0, pi, pi * 2.0, st)
+            iline(mut c, s, 12.0, 14.0, 16.2, 9.8, st)
+            iline(mut c, s, 12.0, 14.0, 12.05, 14.0, st)
+        }
+        Icon.Layers => {
+            iline(mut c, s, 12.0, 3.0, 20.5, 8.0, st)
+            iline(mut c, s, 20.5, 8.0, 12.0, 13.0, st)
+            iline(mut c, s, 12.0, 13.0, 3.5, 8.0, st)
+            iline(mut c, s, 3.5, 8.0, 12.0, 3.0, st)
+            iline(mut c, s, 3.5, 12.0, 12.0, 17.0, st)
+            iline(mut c, s, 12.0, 17.0, 20.5, 12.0, st)
+            iline(mut c, s, 3.5, 16.0, 12.0, 21.0, st)
+            iline(mut c, s, 12.0, 21.0, 20.5, 16.0, st)
+        }
+        Icon.Square => {
+            irect(mut c, s, 5.0, 5.0, 14.0, 14.0, 2.0, st)
+        }
+        Icon.X => {
+            iline(mut c, s, 6.0, 6.0, 18.0, 18.0, st)
+            iline(mut c, s, 18.0, 6.0, 6.0, 18.0, st)
+        }
+        Icon.Check => {
+            iline(mut c, s, 5.0, 12.5, 10.0, 17.5, st)
+            iline(mut c, s, 10.0, 17.5, 19.5, 7.0, st)
+        }
+        Icon.Info => {
+            icircle(mut c, s, 12.0, 12.0, 9.5, st)
+            iline(mut c, s, 12.0, 11.0, 12.0, 16.5, st)
+            iline(mut c, s, 12.0, 7.6, 12.05, 7.7, st)
+        }
+        Icon.ArrowLeft => {
+            iline(mut c, s, 19.0, 12.0, 5.0, 12.0, st)
+            iline(mut c, s, 11.0, 6.0, 5.0, 12.0, st)
+            iline(mut c, s, 5.0, 12.0, 11.0, 18.0, st)
+        }
+        Icon.ArrowRight => {
+            iline(mut c, s, 5.0, 12.0, 19.0, 12.0, st)
+            iline(mut c, s, 13.0, 6.0, 19.0, 12.0, st)
+            iline(mut c, s, 19.0, 12.0, 13.0, 18.0, st)
+        }
+        Icon.ChevronDown => {
+            iline(mut c, s, 6.0, 9.0, 12.0, 15.0, st)
+            iline(mut c, s, 12.0, 15.0, 18.0, 9.0, st)
+        }
+        Icon.ChevronRight => {
+            iline(mut c, s, 9.0, 6.0, 15.0, 12.0, st)
+            iline(mut c, s, 15.0, 12.0, 9.0, 18.0, st)
+        }
+        Icon.BarChart => {
+            iline(mut c, s, 3.5, 20.0, 20.5, 20.0, st)
+            iline(mut c, s, 6.0, 20.0, 6.0, 13.0, st)
+            iline(mut c, s, 12.0, 20.0, 12.0, 5.0, st)
+            iline(mut c, s, 18.0, 20.0, 18.0, 15.0, st)
+        }
+        Icon.Inbox => {
+            iline(mut c, s, 3.0, 13.0, 8.0, 13.0, st)
+            iline(mut c, s, 8.0, 13.0, 10.0, 16.0, st)
+            iline(mut c, s, 10.0, 16.0, 14.0, 16.0, st)
+            iline(mut c, s, 14.0, 16.0, 16.0, 13.0, st)
+            iline(mut c, s, 16.0, 13.0, 21.0, 13.0, st)
+            iline(mut c, s, 21.0, 13.0, 19.0, 5.0, st)
+            iline(mut c, s, 19.0, 5.0, 5.0, 5.0, st)
+            iline(mut c, s, 5.0, 5.0, 3.0, 13.0, st)
+            iline(mut c, s, 3.0, 13.0, 3.5, 19.5, st)
+            iline(mut c, s, 3.5, 19.5, 20.5, 19.5, st)
+            iline(mut c, s, 20.5, 19.5, 21.0, 13.0, st)
+        }
+        Icon.Terminal => {
+            irect(mut c, s, 3.0, 4.0, 18.0, 16.0, 2.0, st)
+            iline(mut c, s, 7.0, 9.0, 10.5, 12.0, st)
+            iline(mut c, s, 10.5, 12.0, 7.0, 15.0, st)
+            iline(mut c, s, 12.5, 15.0, 16.5, 15.0, st)
+        }
+        Icon.Circle => {
+            icircle(mut c, s, 12.0, 12.0, 8.5, st)
+        }
+        Icon.Sliders => {
+            iline(mut c, s, 4.0, 7.0, 20.0, 7.0, st)
+            iline(mut c, s, 4.0, 12.0, 20.0, 12.0, st)
+            iline(mut c, s, 4.0, 17.0, 20.0, 17.0, st)
+            icircle(mut c, s, 9.0, 7.0, 2.0, st)
+            icircle(mut c, s, 15.0, 12.0, 2.0, st)
+            icircle(mut c, s, 8.0, 17.0, 2.0, st)
+        }
+        Icon.Shield => {
+            iline(mut c, s, 12.0, 3.0, 20.0, 6.5, st)
+            iline(mut c, s, 20.0, 6.5, 20.0, 12.0, st)
+            iline(mut c, s, 20.0, 12.0, 12.0, 21.0, st)
+            iline(mut c, s, 12.0, 21.0, 4.0, 12.0, st)
+            iline(mut c, s, 4.0, 12.0, 4.0, 6.5, st)
+            iline(mut c, s, 4.0, 6.5, 12.0, 3.0, st)
+            iline(mut c, s, 9.0, 12.0, 11.3, 14.3, st)
+            iline(mut c, s, 11.3, 14.3, 15.2, 10.0, st)
+        }
+        Icon.Bolt => {
+            iline(mut c, s, 13.0, 2.5, 4.5, 13.5, st)
+            iline(mut c, s, 4.5, 13.5, 11.5, 13.5, st)
+            iline(mut c, s, 11.5, 13.5, 10.5, 21.5, st)
+            iline(mut c, s, 10.5, 21.5, 19.5, 10.5, st)
+            iline(mut c, s, 19.5, 10.5, 12.5, 10.5, st)
+            iline(mut c, s, 12.5, 10.5, 13.0, 2.5, st)
+        }
+    }
+}
+
+fn icon(mut v: ui.View<Msg>, key: str, kind: Icon, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c| { icon_paint(mut c, kind, size, ink) })
+}
+
+// ---- brand mark & pulsing status dot ----
+
+fn brand_mark(mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x7480F0u32, 1.0), to: ui.Color.from_rgb(0x4E5AC6u32, 1.0), vertical: true, rim_alpha: 0.25 })
+        border_w: 1.0
+        border: .Some(c_white(0.18))
+        radius: 8.0
+    })
+    v.row("brand_mark", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }, |mut v| {
+        icon(mut v, "glyph", Icon.Clock, 17.0, c_white(1.0))
+    })
+}
+
+fn pulse_dot(mut v: ui.View<Msg>, key: str, ink: ui.Color, pulse: bool) {
+    v.canvas(key, ui.Size { w: 10.0, h: 10.0 }, |mut c, _t| {
+        let drift: ui.canvas.Drift = if pulse { ui.canvas.Drift.Breathe { period_ns: 2400000000u64, low: 0.35 } } else { ui.canvas.Drift.Still }
+        let st = ui.canvas.StrokeStyle { width: 7.0, ink, caps: ui.CAP_ROUND, drift }
+        c.line(ui.canvas.Pt.new(5.0, 5.0), ui.canvas.Pt.new(5.4, 5.0), st)
+    })
+}
+
+// ---- buttons ----
+
+@derive(Copy, Eq) pub enum BtnTone { Primary, Secondary, Ghost, AccentSoft, Danger, DangerGhost }
+@derive(Copy, Eq) pub enum BtnSize { Xs, Sm, Md }
+
+fn btn_h(size: BtnSize) -> f32 {
+    match size { BtnSize.Xs => 26.0, BtnSize.Sm => 30.0, BtnSize.Md => 34.0 }
+}
+fn btn_px(size: BtnSize) -> f32 {
+    match size { BtnSize.Xs => 8.0, BtnSize.Sm => 10.0, BtnSize.Md => 13.0 }
+}
+fn btn_fs(size: BtnSize) -> f32 {
+    match size { BtnSize.Xs => 11.5, BtnSize.Sm => 12.0, BtnSize.Md => 12.5 }
+}
+
+fn btn_style(tone: BtnTone, size: BtnSize, disabled: bool) -> ui.Style {
+    let radius: f32 = 6.0
+    let op: f32 = if disabled { 0.4 } else { 1.0 }
+    match tone {
+        BtnTone.Primary => ui.Style {
+            radius: radius
+            bg: .Some(c_accent())
+            hover_bg: .Some(c_accent_hi())
+            pressed_bg: .Some(ui.Color.from_rgb(0x4F5BC4u32, 1.0))
+            color: .Some(c_white(1.0))
+            opacity: op
+            transition: fast()
+        },
+        BtnTone.Secondary => ui.Style {
+            radius: radius
+            bg: .Some(ui.Color.from_rgb(0x1A1D23u32, 1.0))
+            hover_bg: .Some(c_hover())
+            pressed_bg: .Some(c_pressed())
+            border_w: 1.0
+            border: .Some(c_border_strong())
+            hover_border: .Some(c_white(0.16))
+            color: .Some(c_text())
+            opacity: op
+            transition: fast()
+        },
+        BtnTone.Ghost => ui.Style {
+            radius: radius
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(c_hover())
+            pressed_bg: .Some(c_pressed())
+            color: .Some(c_text2())
+            hover_color: .Some(c_text())
+            opacity: op
+            transition: fast()
+        },
+        BtnTone.AccentSoft => ui.Style {
+            radius: radius
+            bg: .Some(c_tint(c_accent(), 0.14))
+            hover_bg: .Some(c_tint(c_accent(), 0.22))
+            pressed_bg: .Some(c_tint(c_accent(), 0.28))
+            border_w: 1.0
+            border: .Some(c_accent().with_alpha(0.22))
+            color: .Some(c_accent_ink())
+            opacity: op
+            transition: fast()
+        },
+        BtnTone.Danger => ui.Style {
+            radius: radius
+            bg: .Some(c_tint(c_danger(), 0.10))
+            hover_bg: .Some(c_tint(c_danger(), 0.16))
+            pressed_bg: .Some(c_tint(c_danger(), 0.22))
+            border_w: 1.0
+            border: .Some(c_danger().with_alpha(0.22))
+            hover_border: .Some(c_danger().with_alpha(0.36))
+            color: .Some(c_danger())
+            opacity: op
+            transition: fast()
+        },
+        BtnTone.DangerGhost => ui.Style {
+            radius: radius
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(c_tint(c_danger(), 0.10))
+            pressed_bg: .Some(c_tint(c_danger(), 0.16))
+            color: .Some(c_danger().with_alpha(0.85))
+            hover_color: .Some(c_danger())
+            opacity: op
+            transition: fast()
+        },
+    }
+}
+
+fn btn_fg(tone: BtnTone) -> ui.Color {
+    match tone {
+        BtnTone.Primary => c_white(1.0)
+        BtnTone.Secondary => c_text()
+        BtnTone.Ghost => c_text2()
+        BtnTone.AccentSoft => c_accent_ink()
+        BtnTone.Danger => c_danger()
+        BtnTone.DangerGhost => c_danger().with_alpha(0.85)
+    }
+}
+
+fn button(mut v: ui.View<Msg>, key: str, label: str, tone: BtnTone, size: BtnSize, ic: Option<Icon>, kbd: str, disabled: bool, move msg: Msg) {
+    let h = btn_h(size)
+    let px = btn_px(size)
+    let fs = btn_fs(size)
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(px, 0.0)
+        ..btn_style(tone, size, disabled)
+    })
+    let fg = btn_fg(tone)
+    let isz: f32 = if size is BtnSize.Md { 15.0 } else { 14.0 }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: h }, align: .Center, gap: 6.0, style: st }, |mut v| {
+        if !disabled { v.on_click(move msg) }
+        if ic is .Some(k) { icon(mut v, "ic", k, isz, fg) }
+        let ts = v.style(ui.Style {
+            font: ui.Font { letter_spacing: -0.01 * fs, ..ui.Font.sized(fs, ui.FACE_MEDIUM) }
+            color: .Some(fg)
+        })
+        v.text("lbl", label, ts)
+        if kbd.len() > 0u64 {
+            let kb_bg = if tone is BtnTone.Primary { c_white(0.16) } else { c_white(0.06) }
+            let kb_fg = if tone is BtnTone.Primary { c_white(0.82) } else { c_muted() }
+            kbd_badge_colored(mut v, "kb", kbd, kb_bg, kb_fg)
+        }
+    })
+}
+
+fn kbd_badge_colored(mut v: ui.View<Msg>, key: str, label: str, bg: ui.Color, fg: ui.Color) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        radius: 4.0
+        pad: ui.Insets.xy(5.0, 1.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: st }, |mut v| {
+        let ts = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(fg) })
+        v.text("k", label, ts)
+    })
+}
+
+fn kbd_badge(mut v: ui.View<Msg>, key: str, label: str) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_white(0.05))
+        border_w: 1.0
+        border: .Some(c_white(0.08))
+        radius: 4.0
+        pad: ui.Insets.xy(5.0, 1.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: st }, |mut v| {
+        let ts = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(c_muted()) })
+        v.text("k", label, ts)
+    })
+}
+
+// ---- badges ----
+
+fn badge_tone_ink(kind: u8) -> ui.Color {
+    if kind == 1u8 { c_success() }
+    else if kind == 2u8 { c_warn() }
+    else if kind == 3u8 { c_danger() }
+    else if kind == 4u8 { c_info() }
+    else if kind == 5u8 { c_accent_ink() }
+    else { c_text2() }
+}
+
+fn badge_colored(mut v: ui.View<Msg>, key: str, label: str, ink: ui.Color, fill_a: f32) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(ui.Color.clear(), ink, fill_a))
+        border_w: 1.0
+        border: .Some(ink.with_alpha(0.18))
+        radius: 5.0
+        pad: ui.Insets.xy(7.0, 2.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: st }, |mut v| {
+        let ts = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ink) })
+        v.text("l", label, ts)
+    })
+}
+
+fn status_badge(mut v: ui.View<Msg>, key: str, label: str, kind: u8) {
+    // kind: 0 neutral, 1 ok, 2 warn, 3 danger, 4 info, 5 accent
+    let ink = badge_tone_ink(kind)
+    let base = if kind == 0u8 { c_white(1.0) } else { ink }
+    let a: f32 = if kind == 0u8 { 0.06 } else { 0.12 }
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(ui.Color.clear(), base, a))
+        border_w: 1.0
+        border: .Some(if kind == 0u8 { c_white(0.07) } else { ink.with_alpha(0.20) })
+        radius: 5.0
+        pad: ui.Insets.xy(7.0, 2.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0, style: st }, |mut v| {
+        let ts = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ink) })
+        v.text("l", label, ts)
+    })
+}
+
+fn job_tone(status: str) -> u8 {
+    if status == "complete" || status == "success" { 1u8 }
+    else if status == "active" || status == "running" { 4u8 }
+    else if status == "queued" { 2u8 }
+    else if status == "failed" || status == "aborted" || status == "launch_failure" { 3u8 }
+    else if status == "pending" { 2u8 }
+    else { 0u8 }
+}
+
+fn job_icon(status: str) -> Icon {
+    if status == "complete" || status == "success" { Icon.CheckCircle }
+    else if status == "active" || status == "running" { Icon.PlayCircle }
+    else if status == "queued" || status == "pending" { Icon.Clock }
+    else if status == "failed" || status == "aborted" || status == "launch_failure" { Icon.AlertTriangle }
+    else { Icon.Circle }
+}
+
+// ---- toggles ----
+
+fn toggle_track(mut v: ui.View<Msg>, key: str, checked: bool, disabled: bool) {
+    let on_bg = c_accent()
+    let off_bg = ui.Color.from_rgb(0x2A2E37u32, 1.0)
+    let st = v.style(ui.Style {
+        bg: .Some(if checked { on_bg } else { off_bg })
+        radius: 9.0
+        transition: fast()
+        opacity: if disabled { 0.4 } else { 1.0 }
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: if checked { .End } else { .Start }, pad: ui.Insets.all(3.0), style: st }, |mut v| {
+        v.decorative()
+        let ks = v.style(ui.Style { bg: .Some(if checked { c_white(1.0) } else { ui.Color.from_rgb(0x9CA3AFu32, 1.0) }), corners: .Circle })
+        v.rect("knob", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: ks })
+    })
+}
+
+fn toggle_chip(mut v: ui.View<Msg>, key: str, label: str, checked: bool, disabled: bool, move msg: Msg) {
+    let bg = if checked { c_tint(c_accent(), 0.10) } else { c_input() }
+    let border = if checked { c_accent().with_alpha(0.30) } else { c_border_strong() }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 0.0)
+        radius: 6.0
+        bg: .Some(bg)
+        hover_bg: .Some(if checked { c_tint(c_accent(), 0.15) } else { c_hover() })
+        border_w: 1.0
+        border: .Some(border)
+        opacity: if disabled { 0.4 } else { 1.0 }
+        transition: fast()
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, style: st }, |mut v| {
+        if !disabled { v.on_click(move msg) }
+        toggle_track(mut v, "sw", checked, disabled)
+        let ts = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if checked { c_text() } else { c_text2() }) })
+        v.text("lbl", label, ts)
+    })
+}
+
+// ---- progress ----
+
+fn progress_bar(mut v: ui.View<Msg>, key: str, pv: f32, w: f32, ink: ui.Color) {
+    let f: f32 = std.num.clamp<f32>(pv, 0.0, 1.0)
+    let track_st = v.style(ui.Style { bg: .Some(c_white(0.08)), radius: 3.0 })
+    let fill_st = v.style(ui.Style { bg: .Some(ink), radius: 3.0 })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 6.0 }, align: .Start, style: track_st }, |mut v| {
+        v.decorative()
+        if f > 0.0 {
+            let fw: f32 = if f * w < 6.0 { 6.0 } else { f * w }
+            v.rect("fill", ui.Box { w: .Fixed { pt: fw }, h: .Fixed { pt: 6.0 }, style: fill_st })
+        }
+    })
+}
+
+// ---- empty state ----
+
+fn empty_state(mut v: ui.View<Msg>, key: str, ic: Icon, title: str, hint: str) {
+    let ring = v.style(ui.Style {
+        bg: .Some(c_white(0.035))
+        border_w: 1.0
+        border: .Some(c_white(0.06))
+        corners: .Circle
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, top: 26.0, right: 12.0, bottom: 26.0 } }, |mut v| {
+        v.row("ring", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: ring }, |mut v| {
+            icon(mut v, "ic", ic, 22.0, c_muted())
+        })
+        let ts = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(c_text2()) })
+        v.text("t", title, ts)
+        let hs = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+        if hint.len() > 0u64 { v.text_box("h", hint, .Hug, .Hug, hs) }
+    })
+}
+
+fn empty_state_action(mut v: ui.View<Msg>, key: str, ic: Icon, title: str, hint: str, action: str, move msg: Msg) {
+    let ring = v.style(ui.Style {
+        bg: .Some(c_white(0.035))
+        border_w: 1.0
+        border: .Some(c_white(0.06))
+        corners: .Circle
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, top: 26.0, right: 12.0, bottom: 26.0 } }, |mut v| {
+        v.row("ring", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: ring }, |mut v| {
+            icon(mut v, "ic", ic, 22.0, c_muted())
+        })
+        let ts = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(c_text2()) })
+        v.text("t", title, ts)
+        if hint.len() > 0u64 {
+            let hs = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+            v.text("h", hint, hs)
+        }
+        let ls = v.style(ui.Style {
+            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+            color: .Some(c_accent_ink())
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(c_tint(c_accent(), 0.12))
+            pad: ui.Insets.xy(8.0, 4.0)
+            radius: 5.0
+            transition: fast()
+        })
+        v.row("action", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0, style: ls }, |mut v| {
+            v.on_click(move msg)
+            let ats = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c_accent_ink()) })
+            v.text("lbl", action, ats)
+            icon(mut v, "ar", Icon.ArrowRight, 13.0, c_accent_ink())
+        })
+    })
+}
+
+// ---- form field helpers ----
+
+fn field_label(mut v: ui.View<Msg>, label: str) {
+    let ts = st_micro(mut v, c_muted())
+    v.text("lbl", label, ts)
+}
+
+fn field_input(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
+    let fs = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0)
+        radius: 6.0
+        bg: .Some(c_input())
+        hover_bg: .Some(c_tint_on(c_input(), c_white(1.0), 0.03))
+        border_w: 1.0
+        border: .Some(c_border_strong())
+        hover_border: .Some(c_white(0.18))
+        color: .Some(c_text())
+        transition: fast()
+    })
+    v.field(key, "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: fs }, send)
+    v.describe_label(label)
+}
+
+fn lfield(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
+    v.col(key, ui.Box { gap: 6.0, h: .Hug }, |mut v| {
+        field_label(mut v, label)
+        field_input(mut v, "in", label, value, send)
+    })
+}
+
+// ---- custom select ----
+
+fn select_dropdown(mut v: ui.View<Msg>, key: str, placeholder: str, options: Vec<str>, selected: Option<u64>, open: bool, move on_toggle: Msg, pick: |u64| -> Msg) {
+    let has_sel = selected is .Some(ix) && ix < options.len()
+    v.col(key, ui.Box { h: .Hug, gap: 4.0 }, |mut v| {
+        let ts = v.style(ui.Style {
+            pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+            radius: 6.0
+            bg: .Some(c_input())
+            hover_bg: .Some(c_hover())
+            border_w: 1.0
+            border: .Some(c_border_strong())
+            hover_border: .Some(c_white(0.18))
+            transition: fast()
+        })
+        v.row("trigger", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, style: ts }, |mut v| {
+            v.on_click(move on_toggle)
+            let label = if has_sel {
+                let ix = selected ?? 0u64
+                if ix < options.len() { options[ix] } else { placeholder }
+            } else { placeholder }
+            let ink = if has_sel { c_text() } else { c_muted() }
+            let vts = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink) })
+            v.text_box("val", label, .Fill, .Hug, vts)
+            icon(mut v, "chev", Icon.ChevronDown, 14.0, c_muted())
+        })
+        if open && options.len() > 0u64 {
+            let menu_st = v.style(ui.Style {
+                pad: ui.Insets.all(4.0)
+                radius: 8.0
+                bg: .Some(ui.Color.from_rgb(0x1A1D23u32, 1.0))
+                border_w: 1.0
+                border: .Some(c_border_strong())
+                shadow_blur: 18.0
+                shadow_dy: 6.0
+                shadow_alpha: 0.35
+                overlay: true
+                blocks_input: false
+            })
+            v.col("menu", ui.Box { h: .Hug, gap: 2.0, style: menu_st }, |mut v| {
+                for i in 0..options.len() {
+                    let is_sel = selected is .Some(ix) && ix == i
+                    let its = v.style(ui.Style {
+                        pad: ui.Insets.xy(9.0, 7.0)
+                        radius: 5.0
+                        bg: .Some(if is_sel { c_tint(c_accent(), 0.14) } else { ui.Color.clear() })
+                        hover_bg: .Some(if is_sel { c_tint(c_accent(), 0.18) } else { c_hover() })
+                        color: .Some(if is_sel { c_accent_ink() } else { c_text() })
+                        transition: fast()
+                    })
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, style: its }, |mut v| {
+                        v.on_click(pick(i))
+                        let ots = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(if is_sel { c_accent_ink() } else { c_text() }) })
+                        v.text_box("item", options[i], .Fill, .Hug, ots)
+                    })
+                }
+            })
+        }
+    })
+}

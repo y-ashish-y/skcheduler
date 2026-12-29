@@ -12,7 +12,7 @@ Status: **v0.1.0**, Linux. Feature-by-feature status and known limitations are i
 - **Plugins:** Cronicle JSON stdin/stdout protocol, progress, performance metrics, `JOB_*`/`CRONICLE` environment, built-in Shell and HTTP Request plugins, custom executables with parameters.
 - **Operations:** dashboard, job history and event stats, live logs, activity log, categories, plugins, API keys, settings, scheduler on/off.
 - **Automation:** all documented Cronicle `/api/app/*/v1` calls on loopback, plus local admin endpoints used by the UI and `tests/e2e.py`.
-- **Desktop UI:** native Blood `ui` app (no webview) with Dashboard, Schedule, Event editor, Jobs, Event Stats, Categories, Plugins, Activity, API Keys and Settings.
+- **Desktop UI:** native Blood `ui` app (no webview) with a layered dark design system, vector icons, grouped sidebar, keyboard shortcuts (`R` refresh, `N` new schedule), and Dashboard, Schedule, Event editor, Jobs, Event Stats, Categories, Plugins, Activity, API Keys and Settings.
 
 Not included: multi-server clusters, server groups/failover/discovery, user login/roles, external storage engines, and every xyOps feature. See [docs/parity.md](docs/parity.md) for partial items.
 

@@ -80,7 +80,12 @@ fn run_ui(mut app: App) -> u8 needs { ui.WindowHost, http.Client } {
     while !r.should_exit() {
         clean = false
         r.sh.clear()
-        r.sh.window(ui.app.MAIN, "skcheduler", 1280.0, 840.0)
+        r.sh.window_with(ui.app.MAIN, "skcheduler", ui.app.WindowSpec {
+            kind: ui.app.WindowKind.Standard {
+                initial_size: ui.Size { w: 1280.0, h: 840.0 }
+                min: .Some(ui.Size { w: 1080.0, h: 680.0 })
+            }
+        })
         r.sh.every("tick", std.time.millis(3000), Msg.Tick)
         r.reconcile_windows()
         if !opened {

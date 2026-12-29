@@ -1,10 +1,5 @@
-/// Native desktop views.
+/// Native desktop views: shell chrome, dashboard, jobs and job detail.
 namespace skcheduler.desktop
-
-fn col_ok() -> ui.Color { ui.Color.from_rgb(0x7ccd8eu32, 1.0) }
-fn col_warn() -> ui.Color { ui.Color.from_rgb(0xe0ae57u32, 1.0) }
-fn col_danger() -> ui.Color { ui.Color.from_rgb(0xfb9890u32, 1.0) }
-fn col_info() -> ui.Color { ui.Color.from_rgb(0x93baedu32, 1.0) }
 
 fn screen_name(s: Screen) -> str {
     match s {
@@ -16,115 +11,74 @@ fn screen_name(s: Screen) -> str {
         .Activity => "Activity"
         .ApiKeys => "API Keys"
         .Settings => "Settings"
-        .EventEditor => "Event Editor"
+        .EventEditor => "Schedule Editor"
         .EventStats => "Event Stats"
     }
 }
 
-fn card_style(t: ui.Theme) -> ui.Style {
-    ui.Style {
-        pad: ui.Insets.all(14.0)
-        radius: 10.0
-        bg: .Some(t.surface)
-        border_w: 1.0
-        border: .Some(t.border)
+fn header_title(s: App) -> str {
+    if s.job_detail_open { return "Job Details" }
+    if s.screen is .Jobs && s.jobs_filter_title.len() > 0u64 { return "Event History" }
+    if s.screen is .EventEditor {
+        if s.editor.id.len() > 0u64 { return "Edit Schedule" }
+        return "New Schedule"
     }
-}
-
-fn row_style(t: ui.Theme) -> ui.Style {
-    ui.Style {
-        pad: ui.Insets.xy(10.0, 8.0)
-        radius: 6.0
-        bg: .Some(t.bg)
-        hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.05))
-    }
-}
-
-fn tab_row_style(t: ui.Theme) -> ui.Style {
-    ui.Style {
-        pad: ui.Insets.xy(8.0, 8.0)
-        radius: 6.0
-        bg: .Some(t.surface)
-    }
-}
-
-fn btn(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, move msg: Msg) {
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: kind, size: .Sm }, .Dark, move msg)
-}
-
-fn btn_disabled(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, disabled: bool, move msg: Msg) {
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: kind, size: .Sm, disabled: disabled }, .Dark, move msg)
-}
-
-fn btn_md(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, move msg: Msg) {
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: kind, size: .Md }, .Dark, move msg)
-}
-
-fn heading(mut v: ui.View<Msg>, t: ui.Theme, key: str, text: str) {
-    let st = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-    v.text(key, text, st)
-}
-
-fn subtext(mut v: ui.View<Msg>, t: ui.Theme, key: str, text: str) {
-    let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
-    v.text_box(key, text, .Fill, .Hug, st)
-}
-
-fn th(mut v: ui.View<Msg>, t: ui.Theme, key: str, text: str) {
-    let st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.subtle) })
-    v.text(key, text, st)
-}
-
-fn mono_text(mut v: ui.View<Msg>, t: ui.Theme, key: str, text: str, w: ui.Sizing) {
-    let st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(t.muted) })
-    v.text_box(key, text, w, .Hug, st)
-}
-
-fn lfield(mut v: ui.View<Msg>, t: ui.Theme, key: str, label: str, value: str, send: |move str| -> Msg) {
-    v.col(key, ui.Box { gap: 4.0, h: .Hug }, |mut v| {
-        let ls = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(t.muted) })
-        v.text("lbl", label, ls)
-        let fs = v.style(ui.Style {
-            pad: ui.Insets.xy(9.0, 6.0)
-            radius: 6.0
-            bg: .Some(t.bg)
-            border_w: 1.0
-            border: .Some(t.border)
-            color: .Some(t.text)
-        })
-        v.field("in", label, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: fs }, send)
-    })
-}
-
-fn status_tone(status: str) -> ui.kit.BadgeTone {
-    if status == "complete" || status == "success" { .Ok }
-    else if status == "active" || status == "running" { .Link }
-    else if status == "queued" { .Warn }
-    else if status == "failed" || status == "aborted" || status == "launch_failure" { .Danger }
-    else { .Neutral }
+    screen_name(s.screen)
 }
 
 fn short_id(id: str) -> str {
     if id.len() > 12u64 { id[0u64..12u64].clone() } else { id.clone() }
 }
 
-fn flag_text(b: bool) -> str {
-    if b { "yes" } else { "no" }
+fn fmt_short_ts(secs: f64) -> str {
+    let full = fmt_ts(secs)
+    if full.len() >= 16u64 && full != "—" { full[0u64..16u64].clone() } else { full }
+}
+
+fn fmt_eta(secs: f64) -> str {
+    if !std.f64.is_finite(secs) || secs <= 0.0 { return "now" }
+    let total = secs.to_u64()
+    if total < 60u64 { return "in ${total}s" }
+    let m = total / 60u64
+    if m < 60u64 { return "in ${m}m" }
+    let h = m / 60u64
+    let mm = m % 60u64
+    if h < 48u64 {
+        if mm == 0u64 { return "in ${h}h" }
+        return "in ${h}h ${mm}m"
+    }
+    let d = h / 24u64
+    "in ${d}d"
+}
+
+fn list_row_style() -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0)
+        radius: 8.0
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_hover())
+        transition: fast()
+    }
 }
 
 // ---- layout ----
 
 pub fn draw(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root_st = v.style(ui.Style { bg: .Some(t.bg) })
+    let root_st = v.style(ui.Style { bg: .Some(c_canvas()) })
     v.row("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
         draw_sidebar(s, mut v)
-        let main_st = v.style(ui.Style { bg: .Some(t.bg) })
-        v.col("main", ui.Box { w: .Fill, h: .Fill, style: main_st }, |mut v| {
+        let div_st = v.style(ui.Style { bg: .Some(c_border_soft()) })
+        v.rect("sidebar_divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: div_st })
+        v.col("main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
             draw_header(s, mut v)
-            if !s.connected { draw_conn_banner(s, mut v) }
-            if s.banner.len() > 0 { draw_banner(s, mut v) }
-            let cs = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 16.0, right: 20.0, bottom: 24.0 } })
+            let hd_st = v.style(ui.Style { bg: .Some(c_border_soft()) })
+            v.rect("header_divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hd_st })
+            if !s.connected {
+                draw_conn_banner(s, mut v)
+            } else if s.banner.len() > 0u64 {
+                draw_banner(s, mut v)
+            }
+            let cs = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 28.0 } })
             v.scroll("content", ui.Box { w: .Fill, h: .Fill, style: cs }, |mut v| {
                 if s.job_detail_open {
                     draw_job_detail(s, mut v)
@@ -152,233 +106,423 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
             })
         })
     })
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, Msg.Refresh)
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, Msg.Refresh)
+    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods {}, Msg.NewEvent)
+    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, Msg.NewEvent)
 }
 
-fn nav_item(mut v: ui.View<Msg>, t: ui.Theme, key: str, label: str, screen: Screen, current: Screen) {
+fn nav_item(mut v: ui.View<Msg>, key: str, label: str, ic: Icon, screen: Screen, current: Screen) {
     let selected = current == screen
-    let bg = if selected { ui.Color.over_srgb(t.surface, t.accent, 0.20) } else { ui.Color.clear() }
-    let ink = if selected { t.text } else { t.muted }
-    let hover = if selected {
-        ui.Color.over_srgb(t.surface, t.accent, 0.26)
-    } else {
-        ui.Color.over_srgb(t.surface, t.text, 0.06)
-    }
+    let bg = if selected { c_tint_on(c_sidebar(), c_accent(), 0.14) } else { ui.Color.clear() }
+    let ink = if selected { c_accent_ink() } else { c_text2() }
+    let hover = if selected { c_tint_on(c_sidebar(), c_accent(), 0.19) } else { c_hover() }
     let st = v.style(ui.Style {
-        pad: ui.Insets.xy(12.0, 8.0)
-        radius: 7.0
+        pad: ui.Insets.xy(10.0, 0.0)
+        radius: 6.0
         bg: .Some(bg)
         hover_bg: .Some(hover)
-        pressed_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.12))
-        color: .Some(ink)
-        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Left)
+        pressed_bg: .Some(c_pressed())
+        transition: fast()
     })
-    v.button_box(key, label, .Fill, .Fixed { pt: 36.0 }, st, Msg.Nav(screen))
+    let ts = v.style(ui.Style {
+        font: ui.Font.sized(13.0, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        color: .Some(ink)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, style: st }, |mut v| {
+        v.on_click(Msg.Nav(screen))
+        icon(mut v, "ic", ic, 16.0, ink)
+        v.text_box("lbl", label, .Fill, .Hug, ts)
+    })
+}
+
+fn nav_section(mut v: ui.View<Msg>, key: str, label: str) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets { left: 10.0, top: 14.0, right: 10.0, bottom: 6.0 }
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: st }, |mut v| {
+        v.text("label", label, st_micro(mut v, c_muted()))
+    })
 }
 
 fn draw_sidebar(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
     let side_st = v.style(ui.Style {
-        bg: .Some(t.surface)
-        pad: ui.Insets { left: 12.0, top: 16.0, right: 12.0, bottom: 16.0 }
+        bg: .Some(c_sidebar())
+        pad: ui.Insets { left: 12.0, top: 16.0, right: 12.0, bottom: 12.0 }
     })
-    v.col("sidebar", ui.Box { w: .Fixed { pt: 196.0 }, h: .Fill, style: side_st, gap: 14.0 }, |mut v| {
-        v.col("brand", ui.Box { gap: 2.0, h: .Hug }, |mut v| {
-            let ts = v.style(ui.Style { font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-            v.text("name", "skcheduler", ts)
-            let ss = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.subtle) })
-            v.text("sub", "native scheduler", ss)
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 224.0 }, h: .Fill, style: side_st }, |mut v| {
+        v.row("brand", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, pad: ui.Insets { left: 6.0, top: 2.0, right: 6.0, bottom: 0.0 } }, |mut v| {
+            brand_mark(mut v)
+            v.col("brand_text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                let ns = v.style(ui.Style {
+                    font: ui.Font { letter_spacing: -0.25, ..ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
+                    color: .Some(c_text())
+                })
+                v.text("name", "skcheduler", ns)
+                let ss = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+                v.text("sub", "Local scheduler", ss)
+            })
         })
-        v.col("nav", ui.Box { gap: 4.0, h: .Fill }, |mut v| {
-            nav_item(mut v, t, "nav_dashboard", "Dashboard", .Dashboard, s.screen)
-            nav_item(mut v, t, "nav_schedule", "Schedule", .Schedule, s.screen)
-            nav_item(mut v, t, "nav_jobs", "Jobs", .Jobs, s.screen)
-            nav_item(mut v, t, "nav_categories", "Categories", .Categories, s.screen)
-            nav_item(mut v, t, "nav_plugins", "Plugins", .Plugins, s.screen)
-            nav_item(mut v, t, "nav_activity", "Activity", .Activity, s.screen)
-            nav_item(mut v, t, "nav_apikeys", "API Keys", .ApiKeys, s.screen)
-            nav_item(mut v, t, "nav_settings", "Settings", .Settings, s.screen)
+        v.col("nav", ui.Box { gap: 2.0, h: .Fill, w: .Fill }, |mut v| {
+            v.row("nav_top_gap", ui.Box { h: .Fixed { pt: 8.0 } }, |mut v| { v.decorative() })
+            nav_section(mut v, "sec_overview", "OVERVIEW")
+            nav_item(mut v, "nav_dashboard", "Dashboard", Icon.Dashboard, .Dashboard, s.screen)
+            nav_item(mut v, "nav_activity", "Activity", Icon.Activity, .Activity, s.screen)
+            nav_section(mut v, "sec_automation", "AUTOMATION")
+            nav_item(mut v, "nav_schedule", "Schedule", Icon.CalendarClock, .Schedule, s.screen)
+            nav_item(mut v, "nav_jobs", "Jobs", Icon.PlayCircle, .Jobs, s.screen)
+            nav_section(mut v, "sec_system", "SYSTEM")
+            nav_item(mut v, "nav_categories", "Categories", Icon.FolderKanban, .Categories, s.screen)
+            nav_item(mut v, "nav_plugins", "Plugins", Icon.Puzzle, .Plugins, s.screen)
+            nav_item(mut v, "nav_apikeys", "API Keys", Icon.KeyRound, .ApiKeys, s.screen)
+            nav_item(mut v, "nav_settings", "Settings", Icon.Sliders, .Settings, s.screen)
             v.space()
-            let fs = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.subtle) })
-            let ver = if s.server_version.len() > 0 { "daemon ${s.server_version}" } else { "not connected" }
-            v.text("footer", ver, fs)
+            let div_st = v.style(ui.Style { bg: .Some(c_border_soft()) })
+            v.rect("footer_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
+            let foot_st = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 12.0, right: 4.0, bottom: 2.0 } })
+            v.row("sidebar_footer", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 7.0, style: foot_st }, |mut v| {
+                if s.connected {
+                    pulse_dot(mut v, "dot", c_success(), true)
+                    let sts = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c_text2()) })
+                    v.text("state", "Connected", sts)
+                    if s.server_hostname.len() > 0u64 {
+                        let dot_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(c_muted()) })
+                        v.text("sep", "·", dot_st)
+                        let hs = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(c_muted()) })
+                        v.text_box("host", s.server_hostname, .Fill, .Hug, hs)
+                    } else {
+                        v.space()
+                    }
+                    if s.server_version.len() > 0u64 {
+                        let vst = v.style(ui.Style {
+                            font: ui.Font { tabular_digits: true, ..ui.Font.sized(10.5, ui.FACE_MONO) }
+                            color: .Some(c_muted())
+                        })
+                        v.text("ver", "v${s.server_version}", vst)
+                    }
+                } else {
+                    pulse_dot(mut v, "dot", c_danger(), false)
+                    let sts = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c_danger()) })
+                    v.text("state", "Offline", sts)
+                    v.space()
+                }
+            })
+        })
+    })
+}
+
+fn scheduler_pill(s: App, mut v: ui.View<Msg>) {
+    let running = s.master_enabled
+    let ink = if running { c_success() } else { c_warn() }
+    let tint_a: f32 = if running { 0.08 } else { 0.10 }
+    let st = v.style(ui.Style {
+        pad: ui.Insets { left: 11.0, top: 0.0, right: 6.0, bottom: 0.0 }
+        radius: 17.0
+        bg: .Some(c_tint_on(c_canvas(), ink, tint_a))
+        hover_bg: .Some(c_tint_on(c_canvas(), ink, tint_a + 0.07))
+        pressed_bg: .Some(c_tint_on(c_canvas(), ink, tint_a + 0.12))
+        border_w: 1.0
+        border: .Some(ink.with_alpha(if running { 0.25 } else { 0.30 }))
+        hover_border: .Some(ink.with_alpha(0.48))
+        transition: fast()
+    })
+    v.row("master_toggle", ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, style: st }, |mut v| {
+        v.on_click(Msg.ToggleMaster)
+        icon(mut v, "ic", if running { Icon.PlayCircle } else { Icon.PauseCircle }, 15.0, ink)
+        let ts = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(ink) })
+        v.text("lbl", if running { "Scheduler: Active" } else { "Scheduler: Paused" }, ts)
+        let tr_st = v.style(ui.Style {
+            bg: .Some(if running { c_success() } else { c_warn().with_alpha(0.30) })
+            radius: 8.0
+            transition: fast()
+        })
+        let knob_st = v.style(ui.Style {
+            bg: .Some(if running { c_white(1.0) } else { c_warn() })
+            corners: .Circle
+        })
+        v.row("sw", ui.Box {
+            w: .Fixed { pt: 28.0 }
+            h: .Fixed { pt: 16.0 }
+            pad: ui.Insets.all(2.5)
+            align: .Center
+            justify: if running { .End } else { .Start }
+            style: tr_st
+        }, |mut v| {
+            v.decorative()
+            v.rect("knob", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 }, style: knob_st })
         })
     })
 }
 
 fn draw_header(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
     let hdr_st = v.style(ui.Style {
-        bg: .Some(t.bg)
-        pad: ui.Insets { left: 20.0, top: 10.0, right: 20.0, bottom: 10.0 }
-        border_w: 0.0
+        pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 0.0 }
     })
-    v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, align: .Center, style: hdr_st, gap: 10.0 }, |mut v| {
-        let title = if s.job_detail_open { "Job Details" } else { screen_name(s.screen) }
-        let brand_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(t.subtle) })
-        v.text("app_name", "skcheduler", brand_st)
-        let slash_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.subtle) })
-        v.text("slash", "/", slash_st)
-        let hs = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-        v.text("page_title", title, hs)
-        v.space()
-        let dot_c = if s.connected { col_ok() } else { col_danger() }
-        let dot_st = v.style(ui.Style { bg: .Some(dot_c), corners: .Circle })
-        v.rect("conn_dot", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: dot_st })
-        let status_text = if s.connected { "Connected" } else { "Offline" }
-        let st_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if s.connected { col_ok() } else { col_danger() }) })
-        v.text("conn_text", status_text, st_st)
-        if s.server_hostname.len() > 0 && s.connected {
-            let hs2 = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.subtle) })
-            v.text("host", s.server_hostname, hs2)
-        }
-        btn(mut v, "refresh", "Refresh", .Secondary, Msg.Refresh)
-        let sw_label = if s.master_enabled { "Scheduler: On" } else { "Scheduler: Paused" }
-        ui.kit.switch(mut v, "master_toggle", sw_label, s.master_enabled, .ToggleMaster, .Dark)
+    v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, align: .Center, gap: 10.0, style: hdr_st }, |mut v| {
+        let hs = v.style(ui.Style {
+            font: ui.Font { letter_spacing: -0.4, ..ui.Font.sized(20.0, ui.FACE_SEMIBOLD) }
+            color: .Some(c_text())
+        })
+        v.text_box("page_title", header_title(s), .Fill, .Hug, hs)
+        scheduler_pill(s, mut v)
+        button(mut v, "refresh", "Refresh", .Secondary, .Md, .Some(Icon.RotateCw), "R", false, Msg.Refresh)
+        button(mut v, "new_schedule", "New Schedule", .Primary, .Md, .Some(Icon.Plus), "N", false, Msg.NewEvent)
+    })
+}
+
+fn banner_shell(mut v: ui.View<Msg>, key: str, ink: ui.Color, ic: Icon, msg: str, action_label: str, action_tone: BtnTone, move action: Msg) {
+    let wrap_st = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 12.0, right: 24.0, bottom: 0.0 } })
+    let st = v.style(ui.Style {
+        pad: ui.Insets { left: 12.0, top: 8.0, right: 8.0, bottom: 8.0 }
+        radius: 8.0
+        bg: .Some(c_tint_on(c_canvas(), ink, 0.10))
+        border_w: 1.0
+        border: .Some(ink.with_alpha(0.30))
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, style: wrap_st }, |mut v| {
+        v.row("inner", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: st }, |mut v| {
+            icon(mut v, "ic", ic, 15.0, ink)
+            let ts = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(c_text()) })
+            v.text_box("msg", msg, .Fill, .Hug, ts)
+            button(mut v, "act", action_label, action_tone, .Xs, .None, "", false, move action)
+        })
     })
 }
 
 fn draw_conn_banner(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let bg = ui.Color.over_srgb(t.surface, col_danger(), 0.14)
-    let st = v.style(ui.Style {
-        bg: .Some(bg)
-        border_w: 1.0
-        border: .Some(col_danger().with_alpha(0.45))
-        pad: ui.Insets.xy(20.0, 10.0)
-    })
-    v.row("conn_banner", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: st }, |mut v| {
-        let ts = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(t.text) })
-        let msg = "Cannot reach daemon at ${s.api_base} — ${s.conn_error}"
-        v.text_box("msg", msg, .Fill, .Hug, ts)
-        btn(mut v, "retry", "Retry", .Primary, Msg.Retry)
-    })
+    let msg = "Cannot reach daemon at ${s.api_base} — ${s.conn_error}"
+    banner_shell(mut v, "conn_banner", c_danger(), Icon.AlertTriangle, msg, "Retry", .Danger, Msg.Retry)
 }
 
 fn draw_banner(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let c = if s.banner_tone == 1u8 { col_ok() } else if s.banner_tone == 2u8 { col_warn() } else if s.banner_tone == 3u8 { col_danger() } else { col_info() }
-    let bg = ui.Color.over_srgb(t.surface, c, 0.14)
-    let st = v.style(ui.Style {
-        bg: .Some(bg)
-        border_w: 1.0
-        border: .Some(c.with_alpha(0.45))
-        pad: ui.Insets.xy(20.0, 9.0)
-    })
-    v.row("banner", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: st }, |mut v| {
-        let ts = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(t.text) })
-        v.text_box("msg", s.banner, .Fill, .Hug, ts)
-        btn(mut v, "dismiss", "Dismiss", .Ghost, Msg.DismissBanner)
-    })
+    let ink = if s.banner_tone == 1u8 { c_success() }
+        else if s.banner_tone == 2u8 { c_warn() }
+        else if s.banner_tone == 3u8 { c_danger() }
+        else { c_info() }
+    let ic = if s.banner_tone == 1u8 { Icon.CheckCircle }
+        else if s.banner_tone == 3u8 || s.banner_tone == 2u8 { Icon.AlertTriangle }
+        else { Icon.Info }
+    banner_shell(mut v, "banner", ink, ic, s.banner, "Dismiss", .Ghost, Msg.DismissBanner)
 }
 
 // ---- dashboard ----
 
-fn stat_card(mut v: ui.View<Msg>, t: ui.Theme, key: str, label: str, value: str, tone: ui.Color) {
-    v.col(key, ui.Box { style: v.style(card_style(t)), gap: 4.0 }, |mut v| {
-        let ls = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(t.muted) })
-        v.text("lbl", label, ls)
-        let vs = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD), color: .Some(tone) })
+fn icon_badge(mut v: ui.View<Msg>, key: str, ic: Icon, ink: ui.Color, lit: bool) {
+    let bg = if lit { ui.Color.over_srgb(ui.Color.clear(), ink, 0.12) } else { c_white(0.04) }
+    let border = if lit { ink.with_alpha(0.18) } else { c_white(0.06) }
+    let st = v.style(ui.Style { bg: .Some(bg), border_w: 1.0, border: .Some(border), radius: 7.0 })
+    v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }, |mut v| {
+        icon(mut v, "ic", ic, 15.0, if lit { ink } else { c_muted() })
+    })
+}
+
+fn kpi_card(mut v: ui.View<Msg>, key: str, label: str, value: str, sub: str, ic: Icon, ink: ui.Color, lit: bool) {
+    let st = v.style(kpi_style())
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: 128.0 }, style: st, justify: .SpaceBetween }, |mut v| {
+        v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+            v.text_box("lbl", label, .Fill, .Hug, st_label(mut v, c_muted()))
+            icon_badge(mut v, "badge", ic, ink, lit)
+        })
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+            let vs = v.style(ui.Style {
+                font: ui.Font { tabular_digits: true, ..ui.Font.sized(31.0, ui.FACE_MONO) }
+                color: .Some(if lit { ink } else { c_muted() })
+            })
+            v.text_box("val", value, .Fill, .Hug, vs)
+            let ss = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) })
+            v.text_box("sub", sub, .Fill, .Hug, ss)
+        })
+    })
+}
+
+fn mini_stat(mut v: ui.View<Msg>, key: str, label: str, value: str, ic: Icon, ink: ui.Color, lit: bool) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(14.0, 10.0)
+        radius: 9.0
+        bg: .Some(c_card())
+        border_w: 1.0
+        border: .Some(c_border_soft())
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, gap: 9.0, style: st }, |mut v| {
+        icon(mut v, "ic", ic, 15.0, if lit { ink } else { c_muted() })
+        v.text_box("lbl", label, .Fill, .Hug, st_text(mut v, 12.0, ui.FACE_REGULAR, c_text2()))
+        let vs = v.style(ui.Style {
+            font: ui.Font { tabular_digits: true, ..ui.Font.sized(15.0, ui.FACE_MONO) }
+            color: .Some(if lit { c_text() } else { c_muted() })
+        })
         v.text("val", value, vs)
     })
 }
 
+fn panel_head(mut v: ui.View<Msg>, title: str, count: u64, ic: Icon, ink: ui.Color, lit: bool) {
+    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+        icon(mut v, "ic", ic, 15.0, if lit { ink } else { c_text2() })
+        let ts = v.style(ui.Style {
+            font: ui.Font { letter_spacing: -0.14, ..ui.Font.sized(13.5, ui.FACE_SEMIBOLD) }
+            color: .Some(c_text())
+        })
+        v.text("title", title, ts)
+        status_badge(mut v, "count", "${count}", if lit { 4u8 } else { 0u8 })
+        v.space()
+    })
+}
+
 fn draw_dashboard(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let d = s.dash_stats
+    let total_today = d.jobs_completed_today + d.jobs_failed_today
+    let active_n = s.active_jobs.len()
+    let queue_n = s.queue_jobs.len()
     v.col("dash", ui.Box { gap: 16.0, h: .Hug }, |mut v| {
-        v.row("head", ui.Box { h: .Hug, align: .Center }, |mut v| {
-            heading(mut v, t, "title", "Dashboard")
-            v.space()
-            btn(mut v, "refresh2", "Refresh", .Secondary, Msg.Refresh)
-        })
         let cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
-        v.grid("stats", ui.Box { gap: 12.0 }, cols, |mut v| {
-            stat_card(mut v, t, "st_events", "Events", "${s.dash_stats.events}", t.text)
-            stat_card(mut v, t, "st_active", "Active Jobs", "${s.dash_stats.active_jobs}", col_info())
-            stat_card(mut v, t, "st_queued", "Queued Jobs", "${s.dash_stats.queued_jobs}", col_warn())
-            stat_card(mut v, t, "st_rate", "Success Rate", "${fmt_f64(s.dash_stats.success_rate, 1)}%", col_ok())
-            stat_card(mut v, t, "st_done", "Completed Today", "${s.dash_stats.jobs_completed_today}", col_ok())
-            stat_card(mut v, t, "st_fail", "Failed Today", "${s.dash_stats.jobs_failed_today}", if s.dash_stats.jobs_failed_today > 0u64 { col_danger() } else { t.muted })
-            stat_card(mut v, t, "st_cats", "Categories", "${s.dash_stats.categories}", t.text)
-            stat_card(mut v, t, "st_plugins", "Plugins", "${s.dash_stats.plugins}", t.text)
+        v.grid("kpis", ui.Box { gap: 16.0 }, cols, |mut v| {
+            kpi_card(mut v, "kpi_active", "ACTIVE JOBS", "${active_n}", if active_n > 0u64 { "Currently executing" } else { "No jobs running" }, Icon.PlayCircle, c_info(), active_n > 0u64)
+            kpi_card(mut v, "kpi_queue", "QUEUED JOBS", "${queue_n}", if queue_n > 0u64 { "Waiting for capacity" } else { "Nothing waiting" }, Icon.Layers, c_warn(), queue_n > 0u64)
+            kpi_card(mut v, "kpi_failed", "FAILED TODAY", "${d.jobs_failed_today}", if d.jobs_failed_today > 0u64 { "Needs attention" } else { "All clear since midnight" }, Icon.AlertTriangle, c_danger(), d.jobs_failed_today > 0u64)
+            let rate_val = if total_today == 0u64 { "—" } else { "${fmt_f64(d.success_rate, 1)}%" }
+            let rate_ink = if d.success_rate >= 90.0 { c_success() } else if d.success_rate >= 50.0 { c_warn() } else { c_danger() }
+            let rate_sub = if total_today == 0u64 { "No runs today" } else { "${d.jobs_completed_today} of ${total_today} runs succeeded" }
+            kpi_card(mut v, "kpi_rate", "SUCCESS RATE", rate_val, rate_sub, Icon.Gauge, rate_ink, total_today > 0u64)
         })
-        // Active jobs
-        v.col("sec_active", ui.Box { style: v.style(card_style(t)), gap: 8.0 }, |mut v| {
-            let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-            v.text("h", "Active Jobs (${s.active_jobs.len()})", hs)
-            if s.active_jobs.len() == 0u64 {
-                subtext(mut v, t, "none", "No active jobs.")
-            } else {
-                v.row("hdr", ui.Box { h: .Hug, gap: 10.0, align: .Center }, |mut v| {
-                    v.text_box("id", "ID", .Fixed { pt: 120.0 }, .Hug, th_style(mut v, t))
-                    v.text_box("ev", "Event", .Fill, .Hug, th_style(mut v, t))
-                    v.text_box("st", "Status", .Fixed { pt: 80.0 }, .Hug, th_style(mut v, t))
-                    v.text_box("pr", "Progress", .Fixed { pt: 180.0 }, .Hug, th_style(mut v, t))
-                    v.text_box("el", "Elapsed", .Fixed { pt: 80.0 }, .Hug, th_style(mut v, t))
-                    v.text_box("act", "Action", .Fixed { pt: 90.0 }, .Hug, th_style(mut v, t))
-                })
-                for i in 0..s.active_jobs.len() {
-                    if s.active_jobs.get_view(i) is .Some(j) {
-                        v.row_ix(i, ui.Box { h: .Hug, gap: 10.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
-                            mono_text(mut v, t, "id", short_id(j.id), .Fixed { pt: 120.0 })
-                            v.text_box("ev", job_title(j), .Fill, .Hug, body_style(mut v, t))
-                            let ts = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(t.muted) })
-                            v.text_box("st", j.status, .Fixed { pt: 80.0 }, .Hug, ts)
-                            v.row("progwrap", ui.Box { w: .Fixed { pt: 180.0 }, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
-                                let raw = j.progress
-                                let pv: f32 = if raw > 1.0 { (raw / 100.0).to_f32() } else { raw.to_f32() }
-                                ui.kit.progress_bar(mut v, "bar", pv, 110.0, .Dark)
-                                let ps = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(t.muted) })
-                                let pct = (std.num.clamp<f32>(pv, 0.0, 1.0) * 100.0).to_u64()
-                                v.text("pct", "${pct}%", ps)
-                            })
-                            mono_text(mut v, t, "el", fmt_secs(j.elapsed), .Fixed { pt: 80.0 })
-                            v.col("act", ui.Box { w: .Fixed { pt: 90.0 }, h: .Hug }, |mut v| {
-                                btn(mut v, "abort", "Abort", .Danger, Msg.AbortJob { id: j.id.clone() })
-                            })
-                        })
-                    }
-                }
-            }
+        v.grid("strip", ui.Box { gap: 12.0 }, cols, |mut v| {
+            mini_stat(mut v, "st_events", "Scheduled Events", "${d.events}", Icon.CalendarClock, c_info(), d.events > 0u64)
+            mini_stat(mut v, "st_done", "Completed Today", "${d.jobs_completed_today}", Icon.CheckCircle, c_success(), d.jobs_completed_today > 0u64)
+            mini_stat(mut v, "st_cats", "Categories", "${d.categories}", Icon.FolderKanban, c_text2(), d.categories > 0u64)
+            mini_stat(mut v, "st_plugins", "Plugins", "${d.plugins}", Icon.Puzzle, c_text2(), d.plugins > 0u64)
         })
-        // Queue
-        v.col("sec_queue", ui.Box { style: v.style(card_style(t)), gap: 8.0 }, |mut v| {
-            v.row("qh", ui.Box { h: .Hug, align: .Center }, |mut v| {
-                let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-                v.text("h", "Queued Jobs (${s.queue_jobs.len()})", hs)
-                v.space()
-                btn_disabled(mut v, "flush", "Flush Queue", .Danger, s.queue_jobs.len() == 0u64, Msg.FlushQueue)
+        let cols2: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+        v.grid("ops", ui.Box { gap: 16.0 }, cols2, |mut v| {
+            // Active jobs
+            let st_a2 = v.style(ui.Style {
+                pad: ui.Insets.all(18.0)
+                radius: 10.0
+                gradient: .Some(ui.Gradient { from: c_panel_top(), to: c_card(), vertical: true, rim_alpha: 0.0 })
+                border_w: 1.0
+                border: .Some(c_border())
             })
-            if s.queue_jobs.len() == 0u64 {
-                subtext(mut v, t, "none", "Queue is empty.")
-            } else {
-                for i in 0..s.queue_jobs.len() {
-                    if s.queue_jobs.get_view(i) is .Some(j) {
-                        v.row_ix(i, ui.Box { h: .Hug, gap: 10.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
-                            mono_text(mut v, t, "id", short_id(j.id), .Fixed { pt: 120.0 })
-                            v.text_box("ev", job_title(j), .Fill, .Hug, body_style(mut v, t))
-                            mono_text(mut v, t, "src", j.source, .Fixed { pt: 150.0 })
-                            let ts = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_warn()) })
-                            v.text("st", "queued", ts)
-                        })
-                    }
+            v.col("sec_active", ui.Box { w: .Fill, h: .Fixed { pt: 272.0 }, style: st_a2, gap: 10.0 }, |mut v| {
+                panel_head(mut v, "Active Jobs", active_n, Icon.PlayCircle, c_info(), active_n > 0u64)
+                if active_n == 0u64 {
+                    v.col("empty_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                        empty_state_action(mut v, "none", Icon.CheckCircle, "No active jobs", "Everything is idle right now.", "Run a schedule", Msg.Nav(.Schedule))
+                    })
+                } else {
+                    v.scroll("active_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }, |mut v| {
+                        for i in 0..s.active_jobs.len() {
+                            if s.active_jobs.get_view(i) is .Some(j) {
+                                v.row_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: v.style(list_row_style()) }, |mut v| {
+                                    v.on_click(.OpenJob { id: j.id.clone() })
+                                    let raw = j.progress
+                                    let pv: f32 = if raw > 1.0 { (raw / 100.0).to_f32() } else { raw.to_f32() }
+                                    let pct = (std.num.clamp<f32>(pv, 0.0, 1.0) * 100.0).to_u64()
+                                    v.col("main", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                                        v.text_box("ev", job_title(j), .Fill, .Hug, st_text(mut v, 13.0, ui.FACE_MEDIUM, c_text()))
+                                        v.row("meta", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+                                            v.text("id", short_id(j.id), st_mono(mut v, 10.5, c_muted()))
+                                            v.text("sep", "·", st_mono(mut v, 10.5, c_muted()))
+                                            v.text("el", fmt_secs(j.elapsed), st_mono(mut v, 10.5, c_muted()))
+                                        })
+                                    })
+                                    v.col("prog", ui.Box { w: .Fixed { pt: 96.0 }, h: .Hug, gap: 4.0 }, |mut v| {
+                                        progress_bar(mut v, "bar", pv, 96.0, c_info())
+                                        v.row("pr", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+                                            v.text("pct", "${pct}%", st_mono(mut v, 10.5, c_text2()))
+                                            v.space()
+                                            let ls = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(c_info()) })
+                                            v.text("live", "running", ls)
+                                        })
+                                    })
+                                    button(mut v, "abort", "Abort", .DangerGhost, .Xs, .None, "", false, Msg.AbortJob { id: j.id.clone() })
+                                })
+                            }
+                        }
+                    })
                 }
-            }
+            })
+            // Queued jobs
+            let st_q = v.style(ui.Style {
+                pad: ui.Insets.all(18.0)
+                radius: 10.0
+                gradient: .Some(ui.Gradient { from: c_panel_top(), to: c_card(), vertical: true, rim_alpha: 0.0 })
+                border_w: 1.0
+                border: .Some(c_border())
+            })
+            v.col("sec_queue", ui.Box { w: .Fill, h: .Fixed { pt: 272.0 }, style: st_q, gap: 10.0 }, |mut v| {
+                v.row("qh", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                    icon(mut v, "ic", Icon.Layers, 15.0, if queue_n > 0u64 { c_warn() } else { c_text2() })
+                    let ts = v.style(ui.Style {
+                        font: ui.Font { letter_spacing: -0.14, ..ui.Font.sized(13.5, ui.FACE_SEMIBOLD) }
+                        color: .Some(c_text())
+                    })
+                    v.text("title", "Queued Jobs", ts)
+                    status_badge(mut v, "count", "${queue_n}", if queue_n > 0u64 { 2u8 } else { 0u8 })
+                    v.space()
+                    button(mut v, "flush", "Flush Queue", .Danger, .Xs, .Some(Icon.Trash2), "", queue_n == 0u64, Msg.FlushQueue)
+                })
+                if queue_n == 0u64 {
+                    v.col("empty_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                        empty_state(mut v, "none", Icon.Inbox, "Queue is empty", "Jobs waiting on concurrency limits appear here.")
+                    })
+                } else {
+                    v.scroll("queue_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }, |mut v| {
+                        for i in 0..s.queue_jobs.len() {
+                            if s.queue_jobs.get_view(i) is .Some(j) {
+                                v.row_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: v.style(list_row_style()) }, |mut v| {
+                                    v.on_click(.OpenJob { id: j.id.clone() })
+                                    icon(mut v, "ic", Icon.Clock, 15.0, c_warn())
+                                    v.col("main", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                                        v.text_box("ev", job_title(j), .Fill, .Hug, st_text(mut v, 13.0, ui.FACE_MEDIUM, c_text()))
+                                        v.row("meta", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+                                            v.text("id", short_id(j.id), st_mono(mut v, 10.5, c_muted()))
+                                            v.text("sep", "·", st_mono(mut v, 10.5, c_muted()))
+                                            v.text("src", j.source, st_mono(mut v, 10.5, c_muted()))
+                                        })
+                                    })
+                                    status_badge(mut v, "st", "queued", 2u8)
+                                })
+                            }
+                        }
+                    })
+                }
+            })
         })
         // Upcoming
-        v.col("sec_up", ui.Box { style: v.style(card_style(t)), gap: 8.0 }, |mut v| {
-            let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-            v.text("h", "Upcoming (24h)", hs)
+        let st_u = v.style(ui.Style {
+            pad: ui.Insets.all(18.0)
+            radius: 10.0
+            gradient: .Some(ui.Gradient { from: c_panel_top(), to: c_card(), vertical: true, rim_alpha: 0.0 })
+            border_w: 1.0
+            border: .Some(c_border())
+        })
+        v.col("sec_up", ui.Box { w: .Fill, h: .Hug, style: st_u, gap: 8.0 }, |mut v| {
+            panel_head(mut v, "Upcoming (24h)", s.upcoming.len(), Icon.CalendarClock, c_info(), s.upcoming.len() > 0u64)
             if s.upcoming.len() == 0u64 {
-                subtext(mut v, t, "none", "No scheduled events in the next 24 hours.")
+                empty_state_action(mut v, "none", Icon.CalendarClock, "No scheduled events in the next 24 hours", "Create a schedule and it will show up here on its next run.", "Create a schedule", Msg.NewEvent)
             } else {
+                v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: v.style(table_head_style()) }, |mut v| {
+                    let hs = st_label(mut v, c_muted())
+                    v.text_box("c_time", "WHEN", .Fixed { pt: 150.0 }, .Hug, hs)
+                    v.text_box("c_title", "EVENT", .Fill, .Hug, hs)
+                    v.text_box("c_cat", "CATEGORY", .Fixed { pt: 120.0 }, .Hug, hs)
+                    v.text_box("c_plug", "PLUGIN", .Fixed { pt: 100.0 }, .Hug, hs)
+                    v.text_box("c_eta", "STARTS", .Fixed { pt: 90.0 }, .Hug, hs)
+                })
                 for i in 0..s.upcoming.len() {
                     if s.upcoming.get_view(i) is .Some(u) {
-                        v.row_ix(i, ui.Box { h: .Hug, gap: 10.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
-                            mono_text(mut v, t, "time", fmt_ts(u.time), .Fixed { pt: 190.0 })
-                            v.text_box("title", u.title, .Fill, .Hug, body_style(mut v, t))
-                            mono_text(mut v, t, "cd", "${u.countdown.to_u64()}s", .Fixed { pt: 70.0 })
-                            mono_text(mut v, t, "cat", if u.category_title.len() > 0u64 { u.category_title } else { u.category }, .Fixed { pt: 110.0 })
-                            mono_text(mut v, t, "plug", if u.plugin_title.len() > 0u64 { u.plugin_title } else { u.plugin }, .Fixed { pt: 90.0 })
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: v.style(list_row_style()) }, |mut v| {
+                            v.row("timec", ui.Box { w: .Fixed { pt: 150.0 }, h: .Hug, align: .Center, gap: 7.0 }, |mut v| {
+                                icon(mut v, "ic", Icon.Clock, 13.0, c_muted())
+                                v.text("t", fmt_short_ts(u.time), st_mono(mut v, 11.5, c_text2()))
+                            })
+                            v.text_box("title", u.title, .Fill, .Hug, st_text(mut v, 13.0, ui.FACE_MEDIUM, c_text()))
+                            v.col("cat", ui.Box { w: .Fixed { pt: 120.0 }, h: .Hug }, |mut v| {
+                                status_badge(mut v, "b", if u.category_title.len() > 0u64 { u.category_title } else { u.category }, 0u8)
+                            })
+                            v.text_box("plug", if u.plugin_title.len() > 0u64 { u.plugin_title } else { u.plugin }, .Fixed { pt: 100.0 }, .Hug, st_text(mut v, 12.0, ui.FACE_REGULAR, c_text2()))
+                            let es = v.style(ui.Style {
+                                font: ui.Font { tabular_digits: true, ..ui.Font.aligned(11.5, ui.FACE_MONO, .Right) }
+                                color: .Some(c_info())
+                            })
+                            v.text_box("eta", fmt_eta(u.countdown), .Fixed { pt: 90.0 }, .Hug, es)
                         })
                     }
                 }
@@ -387,36 +531,48 @@ fn draw_dashboard(s: App, mut v: ui.View<Msg>) {
     })
 }
 
-fn th_style(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.subtle) })
-}
-
-fn body_style(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text) })
-}
-
 // ---- jobs ----
 
+fn jobs_tab_item(mut v: ui.View<Msg>, key: str, label: str, count: u64, active: bool, move msg: Msg) {
+    let ink = if active { c_text() } else { c_text2() }
+    let st = v.style(ui.Style {
+        pad: ui.Insets { left: 2.0, top: 0.0, right: 2.0, bottom: 0.0 }
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.clear())
+        transition: fast()
+    })
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, style: st }, |mut v| {
+        v.row("btn", ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(10.0, 0.0) }, |mut v| {
+            v.on_click(move msg)
+            let ts = v.style(ui.Style { font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }), color: .Some(ink) })
+            v.text("lbl", label, ts)
+            let cs = v.style(ui.Style {
+                font: ui.Font { tabular_digits: true, ..ui.Font.sized(10.5, ui.FACE_MONO) }
+                color: .Some(if active { c_accent_ink() } else { c_muted() })
+            })
+            v.text("cnt", "${count}", cs)
+        })
+        let ul_st = v.style(ui.Style { bg: .Some(if active { c_accent() } else { ui.Color.clear() }), radius: 1.0, transition: fast() })
+        v.rect("underline", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: ul_st })
+    })
+}
+
 fn draw_jobs(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
     v.col("jobs", ui.Box { gap: 14.0, h: .Hug }, |mut v| {
-        v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
-            heading(mut v, t, "title", if s.jobs_filter_title.len() > 0 { "Event History" } else { "Jobs" })
-            if s.jobs_filter_title.len() > 0 {
-                let fs = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.muted) })
-                v.text("filt", "· ${s.jobs_filter_title}", fs)
-            }
+        v.row("topbar", ui.Box { w: .Fill, h: .Hug, align: .End, gap: 10.0 }, |mut v| {
+            v.row("tabs", ui.Box { w: .Hug, h: .Hug, align: .End, gap: 4.0 }, |mut v| {
+                jobs_tab_item(mut v, "tab_active", "Active", s.active_jobs.len(), s.jobs_tab is .Active, .JobsTab(.Active))
+                jobs_tab_item(mut v, "tab_completed", "Completed", s.history_jobs.len(), s.jobs_tab is .Completed, .JobsTab(.Completed))
+                jobs_tab_item(mut v, "tab_queue", "Queue", s.queue_jobs.len(), s.jobs_tab is .Queue, .JobsTab(.Queue))
+            })
             v.space()
-            if s.jobs_filter_event.len() > 0 {
-                btn(mut v, "clear_filter", "Clear Filter", .Secondary, Msg.ClearJobsFilter)
+            if s.jobs_filter_event.len() > 0u64 {
+                status_badge(mut v, "filter_chip", "Event: ${s.jobs_filter_title}", 5u8)
+                button(mut v, "clear_filter", "Clear Filter", .Ghost, .Sm, .Some(Icon.X), "", false, Msg.ClearJobsFilter)
             }
-            btn(mut v, "refresh_jobs", "Refresh", .Secondary, Msg.Refresh)
         })
-        let tab_labels: [str; 3] = ["Active", "Completed", "Queue"]
-        let tab_idx: u64 = if s.jobs_tab is .Active { 0u64 } else if s.jobs_tab is .Completed { 1u64 } else { 2u64 }
-        ui.kit.tabs(mut v, "jobs_tabs", tab_labels, tab_idx, .Underline, .Dark, |i| {
-            .JobsTab(if i == 0u64 { .Active } else if i == 1u64 { .Completed } else { .Queue })
-        })
+        let div_st = v.style(ui.Style { bg: .Some(c_border_soft()) })
+        v.rect("tabs_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
         if s.jobs_tab is .Active {
             draw_active_jobs_table(s, mut v)
         } else if s.jobs_tab is .Completed {
@@ -428,43 +584,44 @@ fn draw_jobs(s: App, mut v: ui.View<Msg>) {
 }
 
 fn draw_active_jobs_table(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
     let rows = s.active_jobs
-    v.col("active_panel", ui.Box { style: v.style(card_style(t)), gap: 8.0 }, |mut v| {
+    let card_st = v.style(card_style())
+    v.col("active_panel", ui.Box { style: card_st, gap: 4.0 }, |mut v| {
         if rows.len() == 0u64 {
-            subtext(mut v, t, "none", "No active jobs.")
+            empty_state(mut v, "none", Icon.CheckCircle, "No active jobs", "Running jobs will appear here with live progress.")
         } else {
-            v.row("hdr", ui.Box { h: .Hug, gap: 10.0, align: .Center }, |mut v| {
-                v.text_box("id", "ID", .Fixed { pt: 120.0 }, .Hug, th_style(mut v, t))
-                v.text_box("ev", "Event", .Fill, .Hug, th_style(mut v, t))
-                v.text_box("st", "Status", .Fixed { pt: 80.0 }, .Hug, th_style(mut v, t))
-                v.text_box("pr", "Progress", .Fixed { pt: 180.0 }, .Hug, th_style(mut v, t))
-                v.text_box("el", "Elapsed", .Fixed { pt: 90.0 }, .Hug, th_style(mut v, t))
-                v.text_box("acts", "Actions", .Fixed { pt: 160.0 }, .Hug, th_style(mut v, t))
+            v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: v.style(table_head_style()) }, |mut v| {
+                let hs = st_label(mut v, c_muted())
+                v.text_box("id", "ID", .Fixed { pt: 110.0 }, .Hug, hs)
+                v.text_box("ev", "EVENT", .Fill, .Hug, hs)
+                v.text_box("st", "STATUS", .Fixed { pt: 86.0 }, .Hug, hs)
+                v.text_box("pr", "PROGRESS", .Fixed { pt: 170.0 }, .Hug, hs)
+                v.text_box("el", "ELAPSED", .Fixed { pt: 80.0 }, .Hug, hs)
+                v.text_box("acts", "ACTIONS", .Fixed { pt: 138.0 }, .Hug, hs)
             })
             for i in 0..rows.len() {
                 if rows.get_view(i) is .Some(j) {
                     if s.jobs_filter_event.len() == 0u64 || j.event == s.jobs_filter_event {
-                    v.row_ix(i, ui.Box { h: .Hug, gap: 10.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
-                        v.on_click(.OpenJob { id: j.id.clone() })
-                        mono_text(mut v, t, "id", short_id(j.id), .Fixed { pt: 120.0 })
-                        v.text_box("ev", job_title(j), .Fill, .Hug, body_style(mut v, t))
-                        let ts = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_info()) })
-                        v.text_box("st", j.status, .Fixed { pt: 80.0 }, .Hug, ts)
-                        v.row("progwrap", ui.Box { w: .Fixed { pt: 180.0 }, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
-                            let raw = j.progress
-                            let pv: f32 = if raw > 1.0 { (raw / 100.0).to_f32() } else { raw.to_f32() }
-                            ui.kit.progress_bar(mut v, "bar", pv, 108.0, .Dark)
-                            let ps = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(t.muted) })
-                            let pct = (std.num.clamp<f32>(pv, 0.0, 1.0) * 100.0).to_u64()
-                            v.text("pct", "${pct}%", ps)
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: v.style(list_row_style()) }, |mut v| {
+                            v.on_click(.OpenJob { id: j.id.clone() })
+                            v.text_box("id", short_id(j.id), .Fixed { pt: 110.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.text_box("ev", job_title(j), .Fill, .Hug, st_text(mut v, 13.0, ui.FACE_MEDIUM, c_text()))
+                            v.col("stc", ui.Box { w: .Fixed { pt: 86.0 }, h: .Hug }, |mut v| {
+                                status_badge(mut v, "st", j.status, 4u8)
+                            })
+                            v.row("progwrap", ui.Box { w: .Fixed { pt: 170.0 }, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                                let raw = j.progress
+                                let pv: f32 = if raw > 1.0 { (raw / 100.0).to_f32() } else { raw.to_f32() }
+                                progress_bar(mut v, "bar", pv, 108.0, c_info())
+                                let pct = (std.num.clamp<f32>(pv, 0.0, 1.0) * 100.0).to_u64()
+                                v.text("pct", "${pct}%", st_mono(mut v, 11.0, c_text2()))
+                            })
+                            v.text_box("el", fmt_secs(j.elapsed), .Fixed { pt: 80.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.row("acts", ui.Box { w: .Fixed { pt: 138.0 }, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
+                                button(mut v, "view", "View", .Secondary, .Xs, .None, "", false, Msg.OpenJob { id: j.id.clone() })
+                                button(mut v, "abort", "Abort", .Danger, .Xs, .None, "", false, Msg.AbortJob { id: j.id.clone() })
+                            })
                         })
-                        mono_text(mut v, t, "el", fmt_secs(j.elapsed), .Fixed { pt: 90.0 })
-                        v.row("acts", ui.Box { w: .Fixed { pt: 160.0 }, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
-                            btn(mut v, "view", "View", .Secondary, Msg.OpenJob { id: j.id.clone() })
-                            btn(mut v, "abort", "Abort", .Danger, Msg.AbortJob { id: j.id.clone() })
-                        })
-                    })
                     }
                 }
             }
@@ -473,37 +630,38 @@ fn draw_active_jobs_table(s: App, mut v: ui.View<Msg>) {
 }
 
 fn draw_completed_jobs_table(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
     let rows = s.history_jobs
-    v.col("hist_panel", ui.Box { style: v.style(card_style(t)), gap: 8.0 }, |mut v| {
+    let card_st = v.style(card_style())
+    v.col("hist_panel", ui.Box { style: card_st, gap: 4.0 }, |mut v| {
         if rows.len() == 0u64 {
-            subtext(mut v, t, "none", "No completed jobs.")
+            empty_state(mut v, "none", Icon.Clock, "No completed jobs yet", "Finished, failed and aborted runs are kept here.")
         } else {
-            v.row("hdr", ui.Box { h: .Hug, gap: 10.0, align: .Center }, |mut v| {
-                v.text_box("id", "ID", .Fixed { pt: 120.0 }, .Hug, th_style(mut v, t))
-                v.text_box("ev", "Event", .Fill, .Hug, th_style(mut v, t))
-                v.text_box("st", "Result", .Fixed { pt: 150.0 }, .Hug, th_style(mut v, t))
-                v.text_box("el", "Elapsed", .Fixed { pt: 80.0 }, .Hug, th_style(mut v, t))
-                v.text_box("end", "Ended", .Fixed { pt: 185.0 }, .Hug, th_style(mut v, t))
-                v.text_box("act", "Log", .Fixed { pt: 70.0 }, .Hug, th_style(mut v, t))
+            v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: v.style(table_head_style()) }, |mut v| {
+                let hs = st_label(mut v, c_muted())
+                v.text_box("id", "ID", .Fixed { pt: 110.0 }, .Hug, hs)
+                v.text_box("ev", "EVENT", .Fill, .Hug, hs)
+                v.text_box("st", "RESULT", .Fixed { pt: 140.0 }, .Hug, hs)
+                v.text_box("el", "ELAPSED", .Fixed { pt: 84.0 }, .Hug, hs)
+                v.text_box("end", "ENDED", .Fixed { pt: 165.0 }, .Hug, hs)
+                v.text_box("act", "", .Fixed { pt: 60.0 }, .Hug, hs)
             })
             for i in 0..rows.len() {
                 if rows.get_view(i) is .Some(j) {
                     if s.jobs_filter_event.len() == 0u64 || j.event == s.jobs_filter_event {
-                    v.row_ix(i, ui.Box { h: .Hug, gap: 10.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
-                        v.on_click(.OpenJob { id: j.id.clone() })
-                        mono_text(mut v, t, "id", short_id(j.id), .Fixed { pt: 120.0 })
-                        v.text_box("ev", job_title(j), .Fill, .Hug, body_style(mut v, t))
-                        let c = if j.code == 0i64 { col_ok() } else { col_danger() }
-                        let rs = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c) })
-                        let rt = if j.aborted { "aborted" } else if j.code == 0i64 { "success (0)" } else { "${j.status} (${j.code})" }
-                        v.text_box("st", rt, .Fixed { pt: 150.0 }, .Hug, rs)
-                        mono_text(mut v, t, "el", fmt_secs(j.elapsed), .Fixed { pt: 80.0 })
-                        mono_text(mut v, t, "end", fmt_ts(j.time_end), .Fixed { pt: 185.0 })
-                        v.col("act", ui.Box { w: .Fixed { pt: 70.0 }, h: .Hug }, |mut v| {
-                            btn(mut v, "open", "Open", .Secondary, Msg.OpenJob { id: j.id.clone() })
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: v.style(list_row_style()) }, |mut v| {
+                            v.on_click(.OpenJob { id: j.id.clone() })
+                            v.text_box("id", short_id(j.id), .Fixed { pt: 110.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.text_box("ev", job_title(j), .Fill, .Hug, st_text(mut v, 13.0, ui.FACE_MEDIUM, c_text()))
+                            let rt = if j.aborted { "aborted" } else if j.code == 0i64 { "success (0)" } else { "${j.status} (${j.code})" }
+                            v.col("stc", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug }, |mut v| {
+                                status_badge(mut v, "st", rt, if j.aborted { 2u8 } else if j.code == 0i64 { 1u8 } else { 3u8 })
+                            })
+                            v.text_box("el", fmt_secs(j.elapsed), .Fixed { pt: 84.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.text_box("end", fmt_short_ts(j.time_end), .Fixed { pt: 165.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.row("act", ui.Box { w: .Fixed { pt: 60.0 }, h: .Hug, align: .Center }, |mut v| {
+                                button(mut v, "open", "Open", .Secondary, .Xs, .None, "", false, Msg.OpenJob { id: j.id.clone() })
+                            })
                         })
-                    })
                     }
                 }
             }
@@ -512,29 +670,29 @@ fn draw_completed_jobs_table(s: App, mut v: ui.View<Msg>) {
 }
 
 fn draw_queue_jobs_table(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
     let rows = s.queue_jobs
-    v.col("queue_panel", ui.Box { style: v.style(card_style(t)), gap: 8.0 }, |mut v| {
-        v.row("qh", ui.Box { h: .Hug, align: .Center }, |mut v| {
-            let hs = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.muted) })
+    let card_st = v.style(card_style())
+    v.col("queue_panel", ui.Box { style: card_st, gap: 4.0 }, |mut v| {
+        v.row("qh", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+            icon(mut v, "ic", Icon.Layers, 15.0, c_text2())
+            let hs = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(c_text2()) })
             v.text("count", "${rows.len()} queued job(s)", hs)
             v.space()
-            btn_disabled(mut v, "flush", "Flush Queue", .Danger, rows.len() == 0u64, Msg.FlushQueue)
+            button(mut v, "flush", "Flush Queue", .Danger, .Sm, .Some(Icon.Trash2), "", rows.len() == 0u64, Msg.FlushQueue)
         })
         if rows.len() == 0u64 {
-            subtext(mut v, t, "none", "Queue is empty.")
+            empty_state(mut v, "none", Icon.Inbox, "Queue is empty", "Jobs waiting on concurrency limits appear here.")
         } else {
             for i in 0..rows.len() {
                 if rows.get_view(i) is .Some(j) {
                     if s.jobs_filter_event.len() == 0u64 || j.event == s.jobs_filter_event {
-                    v.row_ix(i, ui.Box { h: .Hug, gap: 10.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
-                        v.on_click(.OpenJob { id: j.id.clone() })
-                        mono_text(mut v, t, "id", short_id(j.id), .Fixed { pt: 120.0 })
-                        v.text_box("ev", job_title(j), .Fill, .Hug, body_style(mut v, t))
-                        mono_text(mut v, t, "src", j.source, .Fixed { pt: 170.0 })
-                        let ts = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_warn()) })
-                        v.text("st", "queued", ts)
-                    })
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: v.style(list_row_style()) }, |mut v| {
+                            v.on_click(.OpenJob { id: j.id.clone() })
+                            v.text_box("id", short_id(j.id), .Fixed { pt: 110.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.text_box("ev", job_title(j), .Fill, .Hug, st_text(mut v, 13.0, ui.FACE_MEDIUM, c_text()))
+                            v.text_box("src", j.source, .Fixed { pt: 170.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            status_badge(mut v, "st", "queued", 2u8)
+                        })
                     }
                 }
             }
@@ -544,83 +702,110 @@ fn draw_queue_jobs_table(s: App, mut v: ui.View<Msg>) {
 
 // ---- job detail ----
 
-fn meta_kv(mut v: ui.View<Msg>, t: ui.Theme, key: str, label: str, value: str) {
-    v.col(key, ui.Box { gap: 3.0, h: .Hug }, |mut v| {
-        let ls = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(t.muted) })
+fn meta_kv(mut v: ui.View<Msg>, key: str, label: str, value: str, mono: bool) {
+    v.col(key, ui.Box { gap: 4.0, h: .Hug }, |mut v| {
+        let ls = st_micro(mut v, c_muted())
         v.text("l", label, ls)
-        let vs = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text) })
+        let vs = if mono {
+            v.style(ui.Style {
+                font: ui.Font { tabular_digits: true, ..ui.Font.sized(12.0, ui.FACE_MONO) }
+                color: .Some(c_text())
+            })
+        } else {
+            v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_text()) })
+        }
         v.text_box("v", value, .Fill, .Hug, vs)
     })
 }
 
 fn draw_job_detail(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
     let j = s.selected_job
-    v.col("job_detail", ui.Box { gap: 14.0, h: .Hug }, |mut v| {
-        v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
-            btn(mut v, "back", "← Back", .Secondary, Msg.CloseJobDetail)
-            heading(mut v, t, "title", job_title(j))
-            v.space()
+    v.col("job_detail", ui.Box { gap: 16.0, h: .Hug }, |mut v| {
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            button(mut v, "back", "Back", .Ghost, .Sm, .Some(Icon.ArrowLeft), "", false, Msg.CloseJobDetail)
+            let ts = v.style(ui.Style {
+                font: ui.Font { letter_spacing: -0.3, ..ui.Font.sized(17.0, ui.FACE_SEMIBOLD) }
+                color: .Some(c_text())
+            })
+            v.text_box("title", job_title(j), .Fill, .Hug, ts)
             if j.status == "active" || j.status == "queued" {
-                btn(mut v, "abort_top", "Abort Job", .Danger, Msg.AbortJob { id: j.id.clone() })
+                button(mut v, "abort_top", "Abort Job", .Danger, .Sm, .Some(Icon.Square), "", false, Msg.AbortJob { id: j.id.clone() })
             }
-            btn(mut v, "refresh_detail", "Refresh", .Secondary, Msg.Refresh)
         })
-        v.col("summary", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
-            v.row("r1", ui.Box { h: .Hug, gap: 12.0, align: .Center }, |mut v| {
-                ui.kit.badge(mut v, "status_badge", j.status, status_tone(j.status), .Dark)
-                mono_text(mut v, t, "jid", j.id, .Fill)
-                let cs = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if j.code == 0i64 { col_ok() } else { col_danger() }) })
-                v.text("code", "code ${j.code}", cs)
+        let sum_st = v.style(card_style())
+        v.col("summary", ui.Box { style: sum_st, gap: 14.0 }, |mut v| {
+            v.row("r1", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                status_badge(mut v, "status_badge", j.status, job_tone(j.status))
+                let js = st_mono(mut v, 11.5, c_muted())
+                v.text_box("jid", j.id, .Fill, .Hug, js)
+                let code_c = if j.code == 0i64 { c_success() } else { c_danger() }
+                let cs = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(code_c) })
+                v.text("code", "exit ${j.code}", cs)
             })
             if j.description.len() > 0u64 {
-                subtext(mut v, t, "desc", j.description)
+                let ds = v.style(ui.Style {
+                    font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+                    color: .Some(c_text2())
+                    bg: .Some(c_input())
+                    border_w: 1.0
+                    border: .Some(c_border_soft())
+                    radius: 6.0
+                    pad: ui.Insets.xy(10.0, 8.0)
+                })
+                v.text_box("desc", j.description, .Fill, .Hug, ds)
             }
             let cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
-            v.grid("meta", ui.Box { gap: 10.0 }, cols, |mut v| {
-                meta_kv(mut v, t, "m_event", "Event", "${job_title(j)}")
-                meta_kv(mut v, t, "m_source", "Source", j.source)
-                meta_kv(mut v, t, "m_plugin", "Plugin", if j.plugin_title.len() > 0u64 { j.plugin_title.clone() } else { "—" })
-                meta_kv(mut v, t, "m_cat", "Category", if j.category_title.len() > 0u64 { j.category_title.clone() } else { "—" })
-                meta_kv(mut v, t, "m_start", "Started", fmt_ts(j.time_start))
-                meta_kv(mut v, t, "m_end", "Ended", fmt_ts(j.time_end))
-                meta_kv(mut v, t, "m_pid", "PID", if j.pid > 0u64 { "${j.pid}" } else { "—" })
-                meta_kv(mut v, t, "m_attempts", "Attempts", "${j.attempts} (retries left ${j.retries_left})")
+            v.grid("meta", ui.Box { gap: 12.0 }, cols, |mut v| {
+                meta_kv(mut v, "m_event", "Event", "${job_title(j)}", false)
+                meta_kv(mut v, "m_source", "Source", j.source, true)
+                meta_kv(mut v, "m_plugin", "Plugin", if j.plugin_title.len() > 0u64 { j.plugin_title.clone() } else { "—" }, false)
+                meta_kv(mut v, "m_cat", "Category", if j.category_title.len() > 0u64 { j.category_title.clone() } else { "—" }, false)
+                meta_kv(mut v, "m_start", "Started", fmt_ts(j.time_start), true)
+                meta_kv(mut v, "m_end", "Ended", fmt_ts(j.time_end), true)
+                meta_kv(mut v, "m_pid", "PID", if j.pid > 0u64 { "${j.pid}" } else { "—" }, true)
+                meta_kv(mut v, "m_attempts", "Attempts", "${j.attempts} (retries left ${j.retries_left})", true)
             })
+            let div_st = v.style(ui.Style { bg: .Some(c_border_soft()) })
+            v.rect("meta_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
             let cols2: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
-            v.grid("metrics", ui.Box { gap: 10.0 }, cols2, |mut v| {
-                meta_kv(mut v, t, "el", "Elapsed", fmt_secs(j.elapsed))
-                meta_kv(mut v, t, "cpu", "CPU", "${fmt_f64(j.cpu_current, 1)}% (peak ${fmt_f64(j.cpu_max, 1)}%)")
-                meta_kv(mut v, t, "mem", "Memory", "${fmt_bytes(j.mem_current.to_u64())} (peak ${fmt_bytes(j.mem_max.to_u64())})")
-                meta_kv(mut v, t, "logsz", "Log size", fmt_bytes(j.log_file_size))
+            v.grid("metrics", ui.Box { gap: 12.0 }, cols2, |mut v| {
+                meta_kv(mut v, "el", "Elapsed", fmt_secs(j.elapsed), true)
+                meta_kv(mut v, "cpu", "CPU", "${fmt_f64(j.cpu_current, 1)}% (peak ${fmt_f64(j.cpu_max, 1)}%)", true)
+                meta_kv(mut v, "mem", "Memory", "${fmt_bytes(j.mem_current.to_u64())} (peak ${fmt_bytes(j.mem_max.to_u64())})", true)
+                meta_kv(mut v, "logsz", "Log size", fmt_bytes(j.log_file_size), true)
             })
             if j.perf.len() > 0u64 {
-                let ps = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
-                v.text_box("perf", "perf: ${j.perf}", .Fill, .Hug, ps)
+                v.text_box("perf", "perf · ${j.perf}", .Fill, .Hug, st_mono(mut v, 11.5, c_text2()))
             }
         })
-        v.col("log_panel", ui.Box { style: v.style(card_style(t)), gap: 8.0 }, |mut v| {
-            v.row("loghead", ui.Box { h: .Hug, align: .Center }, |mut v| {
-                let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+        let log_st = v.style(card_style())
+        v.col("log_panel", ui.Box { style: log_st, gap: 10.0 }, |mut v| {
+            v.row("loghead", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                icon(mut v, "ic", Icon.Terminal, 15.0, c_text2())
+                let hs = v.style(ui.Style {
+                    font: ui.Font { letter_spacing: -0.14, ..ui.Font.sized(13.5, ui.FACE_SEMIBOLD) }
+                    color: .Some(c_text())
+                })
                 v.text("h", "Log", hs)
                 v.space()
                 if s.selected_job_log_error.len() > 0u64 {
-                    let es = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_danger()) })
+                    let es = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_danger()) })
                     v.text("err", s.selected_job_log_error, es)
                 }
             })
-            let log_st = v.style(ui.Style {
-                bg: .Some(t.bg)
+            let log_st2 = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(0x0A0C0Fu32, 1.0))
                 border_w: 1.0
-                border: .Some(t.border)
-                radius: 6.0
-                pad: ui.Insets.all(10.0)
+                border: .Some(c_border_soft())
+                radius: 8.0
+                pad: ui.Insets.all(12.0)
             })
-            v.scroll("log_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 330.0 }, style: log_st }, |mut v| {
-                let ltxt = if s.selected_job_log.len() > 0u64 { s.selected_job_log.clone() } else if s.selected_job_log_error.len() > 0u64 { "" } else { "(no log output yet)" }
+            v.scroll("log_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 330.0 }, style: log_st2 }, |mut v| {
+                let has_log = s.selected_job_log.len() > 0u64
+                let ltxt = if has_log { s.selected_job_log.clone() } else if s.selected_job_log_error.len() > 0u64 { "" } else { "(no log output yet)" }
                 let ls = v.style(ui.Style {
-                    font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_MONO) }
-                    color: .Some(if s.selected_job_log.len() > 0u64 { t.text } else { t.subtle })
+                    font: ui.Font { line_height: 18.0, ..ui.Font.sized(12.0, ui.FACE_MONO) }
+                    color: .Some(if has_log { ui.Color.from_rgb(0xD7DAE0u32, 1.0) } else { c_muted() })
                 })
                 v.text_box("log_text", ltxt, .Fill, .Hug, ls)
             })
@@ -628,7 +813,7 @@ fn draw_job_detail(s: App, mut v: ui.View<Msg>) {
     })
 }
 
-// Dispatchers to screen implementations in screens.blood.
+// Dispatchers to screen implementations in screens.blood / screens2.blood.
 fn draw_schedule(s: App, mut v: ui.View<Msg>) { draw_schedule_ui(s, mut v) }
 fn draw_editor(s: App, mut v: ui.View<Msg>) { draw_editor_ui(s, mut v) }
 fn draw_event_stats(s: App, mut v: ui.View<Msg>) { draw_event_stats_ui(s, mut v) }

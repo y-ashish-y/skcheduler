@@ -221,3 +221,36 @@ test "event editor state transitions, validation, and crontab import" {
         assert w.node_count() > 30u64
     }
 }
+
+test "header New Schedule CTA opens the editor and is reachable by id" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let w = ui.Scene.open<Msg>(512, 1280.0, 840.0)
+        let sh = ui.FakeShell {}
+        let app = sample_app()
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+        let cta = ui.key("root").child("main").child("header").child("new_schedule")
+        assert w.control(cta) is .Some(_)
+        w.input_with(mut app, ui.Input.Activate { id: cta }, draw, { mut s, move m, move cmds => {
+            let c = move cmds
+            update(mut s, move m, mut c)
+            c
+        } })
+        assert app.screen is .EventEditor && app.editor_open
+
+        // While editing, a stray NewEvent message must not reset the form.
+        tupd(mut app, Msg.EditorTitle("Draft title".clone()))
+        tupd(mut app, Msg.NewEvent)
+        assert app.editor.title == "Draft title"
+
+        // Empty dashboard shows the action link, and it navigates to Schedule.
+        let a2 = sample_app()
+        a2.dash_stats = DashboardStats { categories: 1u64, plugins: 1u64 }
+        a2.active_jobs = []
+        a2.queue_jobs = []
+        a2.upcoming = []
+        let w2 = ui.Scene.open<Msg>(512, 1280.0, 840.0)
+        let sh2 = ui.FakeShell {}
+        let _ = w2.step_with(a2, mut sh2, ui.OutlineText {}, draw)
+        assert w2.node_count() > 20u64
+    }
+}

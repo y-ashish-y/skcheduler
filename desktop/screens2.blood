@@ -4,76 +4,74 @@ namespace skcheduler.desktop
 // ---- categories ----
 
 fn draw_categories_ui(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    v.col("categories", ui.Box { gap: 14.0, h: .Hug }, |mut v| {
-        v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
-            heading(mut v, t, "title", "Categories")
-            let subs = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.muted) })
-            v.text("count", "${s.categories.len()} categories", subs)
+    v.col("categories", ui.Box { gap: 16.0, h: .Hug }, |mut v| {
+        v.row("toolbar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            let ts = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_text2()) })
+            v.text("count", "${s.categories.len()} categories", ts)
             v.space()
-            btn(mut v, "refresh_cats", "Refresh", .Secondary, Msg.Refresh)
-            btn_md(mut v, "new_cat", "New Category", .Primary, Msg.NewCategory)
+            button(mut v, "new_cat", "New Category", .Primary, .Md, .Some(Icon.Plus), "", false, Msg.NewCategory)
         })
         if s.cat_form_open {
             let f = s.cat_form
-            v.col("cat_form_${f.gen}", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
-                let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-                v.text("h", if s.cat_is_new { "New Category" } else { "Edit Category" }, hs)
+            let form_st = v.style(card_style())
+            v.col("cat_form_${f.gen}", ui.Box { style: form_st, gap: 14.0 }, |mut v| {
+                section_title(mut v, "h", if s.cat_is_new { "New Category" } else { "Edit Category" }, "Group schedules, share concurrency and resource limits, and apply notification defaults.")
                 if f.error.len() > 0u64 {
-                    ui.kit.callout(mut v, "cat_err", .Danger, "Could not save category", f.error, .Dark)
+                    error_callout(mut v, "cat_err", "Could not save category", f.error)
                 }
                 let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
-                v.grid("cgrid", ui.Box { gap: 10.0 }, cols, |mut v| {
-                    lfield(mut v, t, "c_title", "Title", f.title, |move txt| .CatFieldEdit { field: .Title, text: move txt })
-                    lfield(mut v, t, "c_desc", "Description", f.description, |move txt| .CatFieldEdit { field: .Description, text: move txt })
-                    lfield(mut v, t, "c_maxc", "Max concurrent (0 = unlimited)", f.max_concurrent, |move txt| .CatFieldEdit { field: .MaxConcurrent, text: move txt })
-                    lfield(mut v, t, "c_color", "Color (hex or name)", f.color, |move txt| .CatFieldEdit { field: .Color, text: move txt })
-                    lfield(mut v, t, "c_cpu", "CPU limit (%)", f.cpu_limit, |move txt| .CatFieldEdit { field: .CpuLimit, text: move txt })
-                    lfield(mut v, t, "c_cpus", "CPU sustain (s)", f.cpu_sustain, |move txt| .CatFieldEdit { field: .CpuSustain, text: move txt })
-                    lfield(mut v, t, "c_mem", "Memory limit (bytes)", f.memory_limit, |move txt| .CatFieldEdit { field: .MemoryLimit, text: move txt })
-                    lfield(mut v, t, "c_mems", "Memory sustain (s)", f.memory_sustain, |move txt| .CatFieldEdit { field: .MemorySustain, text: move txt })
-                    lfield(mut v, t, "c_nok", "Notify success (emails)", f.notify_success, |move txt| .CatFieldEdit { field: .NotifySuccess, text: move txt })
-                    lfield(mut v, t, "c_nfail", "Notify fail (emails)", f.notify_fail, |move txt| .CatFieldEdit { field: .NotifyFail, text: move txt })
-                    lfield(mut v, t, "c_hook", "Web hook URL", f.web_hook, |move txt| .CatFieldEdit { field: .WebHook, text: move txt })
+                v.grid("cgrid", ui.Box { gap: 12.0 }, cols, |mut v| {
+                    lfield(mut v, "c_title", "Title", f.title, |move txt| .CatFieldEdit { field: .Title, text: move txt })
+                    lfield(mut v, "c_desc", "Description", f.description, |move txt| .CatFieldEdit { field: .Description, text: move txt })
+                    lfield(mut v, "c_maxc", "Max concurrent (0 = unlimited)", f.max_concurrent, |move txt| .CatFieldEdit { field: .MaxConcurrent, text: move txt })
+                    lfield(mut v, "c_color", "Color (hex or name)", f.color, |move txt| .CatFieldEdit { field: .Color, text: move txt })
+                    lfield(mut v, "c_cpu", "CPU limit (%)", f.cpu_limit, |move txt| .CatFieldEdit { field: .CpuLimit, text: move txt })
+                    lfield(mut v, "c_cpus", "CPU sustain (s)", f.cpu_sustain, |move txt| .CatFieldEdit { field: .CpuSustain, text: move txt })
+                    lfield(mut v, "c_mem", "Memory limit (bytes)", f.memory_limit, |move txt| .CatFieldEdit { field: .MemoryLimit, text: move txt })
+                    lfield(mut v, "c_mems", "Memory sustain (s)", f.memory_sustain, |move txt| .CatFieldEdit { field: .MemorySustain, text: move txt })
+                    lfield(mut v, "c_nok", "Notify success (emails)", f.notify_success, |move txt| .CatFieldEdit { field: .NotifySuccess, text: move txt })
+                    lfield(mut v, "c_nfail", "Notify fail (emails)", f.notify_fail, |move txt| .CatFieldEdit { field: .NotifyFail, text: move txt })
+                    lfield(mut v, "c_hook", "Web hook URL", f.web_hook, |move txt| .CatFieldEdit { field: .WebHook, text: move txt })
                 })
-                v.row("cflags", ui.Box { h: .Hug, gap: 12.0, align: .Center }, |mut v| {
-                    ui.kit.switch(mut v, "cat_en", "Enabled", f.enabled, .CatToggleEnabled, .Dark)
-                    btn(mut v, "cat_save", "Save", .Primary, Msg.CatSave)
-                    btn(mut v, "cat_cancel", "Cancel", .Ghost, Msg.CatCancel)
+                v.row("cflags", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                    toggle_chip(mut v, "cat_en", "Enabled", f.enabled, false, .CatToggleEnabled)
+                    v.space()
+                    button(mut v, "cat_cancel", "Cancel", .Ghost, .Sm, .None, "", false, Msg.CatCancel)
+                    button(mut v, "cat_save", "Save", .Primary, .Sm, .Some(Icon.Check), "", false, Msg.CatSave)
                 })
             })
         }
-        v.col("cat_list", ui.Box { style: v.style(card_style(t)), gap: 6.0 }, |mut v| {
+        let list_st = v.style(card_style())
+        v.col("cat_list", ui.Box { style: list_st, gap: 4.0 }, |mut v| {
             if s.categories.len() == 0u64 {
-                subtext(mut v, t, "none", "No categories loaded.")
+                empty_state(mut v, "none", Icon.FolderKanban, "No categories", "Categories organise schedules and apply shared limits.")
             } else {
-                v.row("hdr", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
-                    let ths = th_style(mut v, t)
-                    v.text_box("c_title", "Category", .Fill, .Hug, ths)
+                v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(table_head_style()) }, |mut v| {
+                    let ths = st_label(mut v, c_muted())
+                    v.text_box("c_title", "CATEGORY", .Fill, .Hug, ths)
                     v.text_box("c_id", "ID", .Fixed { pt: 110.0 }, .Hug, ths)
-                    v.text_box("c_max", "Max concurrent", .Fixed { pt: 100.0 }, .Hug, ths)
-                    v.text_box("c_status", "Status", .Fixed { pt: 70.0 }, .Hug, ths)
-                    v.text_box("c_act", "Actions", .Fixed { pt: 140.0 }, .Hug, ths)
+                    v.text_box("c_max", "MAX CONCURRENT", .Fixed { pt: 128.0 }, .Hug, ths)
+                    v.text_box("c_status", "STATUS", .Fixed { pt: 76.0 }, .Hug, ths)
+                    v.text_box("c_act", "ACTIONS", .Fixed { pt: 138.0 }, .Hug, ths)
                 })
                 for i in 0..s.categories.len() {
                     if s.categories.get_view(i) is .Some(c) {
-                        v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(list_row_style()) }, |mut v| {
                             v.col("tc", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
-                                v.text_box("t", c.title, .Fill, .Hug, body_style(mut v, t))
+                                v.text_box("t", c.title, .Fill, .Hug, st_text(mut v, 13.0, ui.FACE_MEDIUM, c_text()))
                                 if c.description.len() > 0u64 {
-                                    let ds = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
-                                    v.text_box("d", c.description, .Fill, .Hug, ds)
+                                    v.text_box("d", c.description, .Fill, .Hug, st_text(mut v, 11.5, ui.FACE_REGULAR, c_muted()))
                                 }
                             })
-                            mono_text(mut v, t, "id", c.id, .Fixed { pt: 110.0 })
+                            v.text_box("id", c.id, .Fixed { pt: 110.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
                             let ms = if c.max_concurrent == 0u64 { "unlimited" } else { "${c.max_concurrent}" }
-                            v.text_box("max", ms, .Fixed { pt: 100.0 }, .Hug, body_style(mut v, t))
-                            v.col("statusc", ui.Box { w: .Fixed { pt: 70.0 }, h: .Hug }, |mut v| {
-                                ui.kit.badge(mut v, "b", if c.enabled { "on" } else { "off" }, if c.enabled { .Ok } else { .Neutral }, .Dark)
+                            v.text_box("max", ms, .Fixed { pt: 128.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.col("statusc", ui.Box { w: .Fixed { pt: 76.0 }, h: .Hug }, |mut v| {
+                                status_badge(mut v, "b", if c.enabled { "on" } else { "off" }, if c.enabled { 1u8 } else { 0u8 })
                             })
-                            v.row("act", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
-                                btn(mut v, "edit", "Edit", .Secondary, Msg.EditCategory { id: c.id.clone() })
-                                btn(mut v, "del", "Delete", .Danger, Msg.DeleteCategory { id: c.id.clone() })
+                            v.row("act", ui.Box { w: .Fixed { pt: 138.0 }, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
+                                button(mut v, "edit", "Edit", .Secondary, .Xs, .None, "", false, Msg.EditCategory { id: c.id.clone() })
+                                button(mut v, "del", "Delete", .DangerGhost, .Xs, .None, "", false, Msg.DeleteCategory { id: c.id.clone() })
                             })
                         })
                     }
@@ -86,104 +84,103 @@ fn draw_categories_ui(s: App, mut v: ui.View<Msg>) {
 // ---- plugins ----
 
 fn draw_plugins_ui(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    v.col("plugins", ui.Box { gap: 14.0, h: .Hug }, |mut v| {
-        v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
-            heading(mut v, t, "title", "Plugins")
-            let subs = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.muted) })
-            v.text("count", "${s.plugins.len()} plugins", subs)
+    v.col("plugins", ui.Box { gap: 16.0, h: .Hug }, |mut v| {
+        v.row("toolbar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            let ts = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_text2()) })
+            v.text("count", "${s.plugins.len()} plugins", ts)
             v.space()
-            btn(mut v, "refresh_plugins", "Refresh", .Secondary, Msg.Refresh)
-            btn_md(mut v, "new_plugin", "New Plugin", .Primary, Msg.NewPlugin)
+            button(mut v, "new_plugin", "New Plugin", .Primary, .Md, .Some(Icon.Plus), "", false, Msg.NewPlugin)
         })
         if s.plugin_form_open {
             let f = s.plugin_form
-            v.col("plug_form_${f.gen}", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
-                let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-                v.text("h", if s.plugin_is_new { "New Plugin" } else { "Edit Plugin" }, hs)
+            let form_st = v.style(card_style())
+            v.col("plug_form_${f.gen}", ui.Box { style: form_st, gap: 14.0 }, |mut v| {
+                section_title(mut v, "h", if s.plugin_is_new { "New Plugin" } else { "Edit Plugin" }, "Plugins define how a job executes and which parameters users can fill in.")
                 if f.error.len() > 0u64 {
-                    ui.kit.callout(mut v, "plug_err", .Danger, "Could not save plugin", f.error, .Dark)
+                    error_callout(mut v, "plug_err", "Could not save plugin", f.error)
                 }
                 let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
-                v.grid("pgrid", ui.Box { gap: 10.0 }, cols, |mut v| {
+                v.grid("pgrid", ui.Box { gap: 12.0 }, cols, |mut v| {
                     if s.plugin_is_new {
-                        lfield(mut v, t, "p_id", "ID (optional; e.g. my-plugin)", f.id, |move txt| .PluginFieldEdit { field: .Id, text: move txt })
+                        lfield(mut v, "p_id", "ID (optional; e.g. my-plugin)", f.id, |move txt| .PluginFieldEdit { field: .Id, text: move txt })
                     }
-                    lfield(mut v, t, "p_title", "Title", f.title, |move txt| .PluginFieldEdit { field: .Title, text: move txt })
-                    lfield(mut v, t, "p_exec", "Executable (e.g. builtin:shell or /path/to/cmd)", f.executable, |move txt| .PluginFieldEdit { field: .Executable, text: move txt })
-                    lfield(mut v, t, "p_cwd", "Working directory (cwd)", f.cwd, |move txt| .PluginFieldEdit { field: .Cwd, text: move txt })
-                    lfield(mut v, t, "p_uid", "Run-as user (uid)", f.uid, |move txt| .PluginFieldEdit { field: .Uid, text: move txt })
-                    lfield(mut v, t, "p_notes", "Notes", f.notes, |move txt| .PluginFieldEdit { field: .Notes, text: move txt })
+                    lfield(mut v, "p_title", "Title", f.title, |move txt| .PluginFieldEdit { field: .Title, text: move txt })
+                    lfield(mut v, "p_exec", "Executable (e.g. builtin:shell or /path/to/cmd)", f.executable, |move txt| .PluginFieldEdit { field: .Executable, text: move txt })
+                    lfield(mut v, "p_cwd", "Working directory (cwd)", f.cwd, |move txt| .PluginFieldEdit { field: .Cwd, text: move txt })
+                    lfield(mut v, "p_uid", "Run-as user (uid)", f.uid, |move txt| .PluginFieldEdit { field: .Uid, text: move txt })
+                    lfield(mut v, "p_notes", "Notes", f.notes, |move txt| .PluginFieldEdit { field: .Notes, text: move txt })
                 })
-                mini_label(mut v, t, "Parameters schema")
+                field_label(mut v, "Parameters schema")
                 if f.params.len() == 0u64 {
-                    subtext(mut v, t, "nop", "No parameters defined.")
+                    let ns = st_text(mut v, 12.0, ui.FACE_REGULAR, c_muted())
+                    v.text_box("nop", "No parameters defined.", .Fill, .Hug, ns)
                 } else {
                     for i in 0..f.params.len() {
                         if f.params.get_view(i) is .Some(p) {
-                            v.row_ix(i, ui.Box { h: .Hug, gap: 6.0, align: .End }, |mut v| {
+                            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .End }, |mut v| {
                                 v.col("ci", ui.Box { w: .Fixed { pt: 110.0 }, h: .Hug }, |mut v| {
-                                    lfield(mut v, t, "id", "id", p.id, |move txt| .PluginParamEdit { index: i, field: .Id, text: move txt })
+                                    lfield(mut v, "id", "id", p.id, |move txt| .PluginParamEdit { index: i, field: .Id, text: move txt })
                                 })
                                 v.col("cl", ui.Box { w: .Fixed { pt: 130.0 }, h: .Hug }, |mut v| {
-                                    lfield(mut v, t, "lbl", "label", p.label, |move txt| .PluginParamEdit { index: i, field: .Label, text: move txt })
+                                    lfield(mut v, "lbl", "label", p.label, |move txt| .PluginParamEdit { index: i, field: .Label, text: move txt })
                                 })
                                 v.col("ct", ui.Box { w: .Fixed { pt: 90.0 }, h: .Hug }, |mut v| {
-                                    lfield(mut v, t, "kind", "type", p.kind, |move txt| .PluginParamEdit { index: i, field: .Kind, text: move txt })
+                                    lfield(mut v, "kind", "type", p.kind, |move txt| .PluginParamEdit { index: i, field: .Kind, text: move txt })
                                 })
                                 v.col("cv", ui.Box { w: .Fill, h: .Hug }, |mut v| {
-                                    lfield(mut v, t, "val", "value", p.value, |move txt| .PluginParamEdit { index: i, field: .Value, text: move txt })
+                                    lfield(mut v, "val", "value", p.value, |move txt| .PluginParamEdit { index: i, field: .Value, text: move txt })
                                 })
-                                v.col("cm", ui.Box { w: .Fixed { pt: 100.0 }, h: .Hug }, |mut v| {
-                                    lfield(mut v, t, "menu", "menu", p.menu, |move txt| .PluginParamEdit { index: i, field: .Menu, text: move txt })
+                                v.col("cm", ui.Box { w: .Fixed { pt: 96.0 }, h: .Hug }, |mut v| {
+                                    lfield(mut v, "menu", "menu", p.menu, |move txt| .PluginParamEdit { index: i, field: .Menu, text: move txt })
                                 })
                                 v.col("cs", ui.Box { w: .Fixed { pt: 55.0 }, h: .Hug }, |mut v| {
-                                    lfield(mut v, t, "size", "size", p.size, |move txt| .PluginParamEdit { index: i, field: .Size, text: move txt })
+                                    lfield(mut v, "size", "size", p.size, |move txt| .PluginParamEdit { index: i, field: .Size, text: move txt })
                                 })
-                                v.col("cr", ui.Box { h: .Hug }, |mut v| {
-                                    btn(mut v, "rmp", "Remove", .Ghost, .PluginParamRemove { index: i })
+                                v.col("cr", ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 3.0 } }, |mut v| {
+                                    button(mut v, "rmp", "", .Ghost, .Sm, .Some(Icon.Trash2), "", false, .PluginParamRemove { index: i })
                                 })
                             })
                         }
                     }
                 }
-                v.row("pbtn", ui.Box { h: .Hug, gap: 10.0, align: .Center }, |mut v| {
-                    btn(mut v, "add_param", "Add Parameter", .Secondary, Msg.PluginParamAdd)
-                    ui.kit.switch(mut v, "plug_en", "Enabled", f.enabled, .PluginToggleEnabled, .Dark)
-                    btn(mut v, "plug_save", "Save", .Primary, Msg.PluginSave)
-                    btn(mut v, "plug_cancel", "Cancel", .Ghost, Msg.PluginCancel)
+                v.row("pbtn", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                    button(mut v, "add_param", "Add Parameter", .Secondary, .Sm, .Some(Icon.Plus), "", false, Msg.PluginParamAdd)
+                    toggle_chip(mut v, "plug_en", "Enabled", f.enabled, false, .PluginToggleEnabled)
+                    v.space()
+                    button(mut v, "plug_cancel", "Cancel", .Ghost, .Sm, .None, "", false, Msg.PluginCancel)
+                    button(mut v, "plug_save", "Save", .Primary, .Sm, .Some(Icon.Check), "", false, Msg.PluginSave)
                 })
             })
         }
-        v.col("plug_list", ui.Box { style: v.style(card_style(t)), gap: 6.0 }, |mut v| {
+        let list_st = v.style(card_style())
+        v.col("plug_list", ui.Box { style: list_st, gap: 4.0 }, |mut v| {
             if s.plugins.len() == 0u64 {
-                subtext(mut v, t, "none", "No plugins loaded.")
+                empty_state(mut v, "none", Icon.Puzzle, "No plugins", "Plugins define how scheduled jobs execute.")
             } else {
-                v.row("hdr", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
-                    let ths = th_style(mut v, t)
-                    v.text_box("c_title", "Plugin", .Fill, .Hug, ths)
-                    v.text_box("c_exec", "Executable", .Fixed { pt: 180.0 }, .Hug, ths)
-                    v.text_box("c_params", "Params", .Fixed { pt: 70.0 }, .Hug, ths)
-                    v.text_box("c_status", "Status", .Fixed { pt: 70.0 }, .Hug, ths)
-                    v.text_box("c_act", "Actions", .Fixed { pt: 140.0 }, .Hug, ths)
+                v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(table_head_style()) }, |mut v| {
+                    let ths = st_label(mut v, c_muted())
+                    v.text_box("c_title", "PLUGIN", .Fill, .Hug, ths)
+                    v.text_box("c_exec", "EXECUTABLE", .Fixed { pt: 180.0 }, .Hug, ths)
+                    v.text_box("c_params", "PARAMS", .Fixed { pt: 70.0 }, .Hug, ths)
+                    v.text_box("c_status", "STATUS", .Fixed { pt: 76.0 }, .Hug, ths)
+                    v.text_box("c_act", "ACTIONS", .Fixed { pt: 138.0 }, .Hug, ths)
                 })
                 for i in 0..s.plugins.len() {
                     if s.plugins.get_view(i) is .Some(p) {
-                        v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(list_row_style()) }, |mut v| {
                             v.col("tc", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
-                                v.text_box("t", if p.title.len() > 0u64 { p.title } else { p.id }, .Fill, .Hug, body_style(mut v, t))
-                                let ds = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+                                v.text_box("t", if p.title.len() > 0u64 { p.title } else { p.id }, .Fill, .Hug, st_text(mut v, 13.0, ui.FACE_MEDIUM, c_text()))
                                 let sub = if p.notes.len() > 0u64 { "${p.id} · ${p.notes}" } else { p.id.clone() }
-                                v.text_box("d", sub, .Fill, .Hug, ds)
+                                v.text_box("d", sub, .Fill, .Hug, st_text(mut v, 11.5, ui.FACE_REGULAR, c_muted()))
                             })
-                            mono_text(mut v, t, "exec", p.executable, .Fixed { pt: 180.0 })
-                            v.text_box("params", "${p.params.len()}", .Fixed { pt: 70.0 }, .Hug, body_style(mut v, t))
-                            v.col("statusc", ui.Box { w: .Fixed { pt: 70.0 }, h: .Hug }, |mut v| {
-                                ui.kit.badge(mut v, "b", if p.enabled { "on" } else { "off" }, if p.enabled { .Ok } else { .Neutral }, .Dark)
+                            v.text_box("exec", p.executable, .Fixed { pt: 180.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.text_box("params", "${p.params.len()}", .Fixed { pt: 70.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.col("statusc", ui.Box { w: .Fixed { pt: 76.0 }, h: .Hug }, |mut v| {
+                                status_badge(mut v, "b", if p.enabled { "on" } else { "off" }, if p.enabled { 1u8 } else { 0u8 })
                             })
-                            v.row("act", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
-                                btn(mut v, "edit", "Edit", .Secondary, Msg.EditPlugin { id: p.id.clone() })
-                                btn(mut v, "del", "Delete", .Danger, Msg.DeletePlugin { id: p.id.clone() })
+                            v.row("act", ui.Box { w: .Fixed { pt: 138.0 }, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
+                                button(mut v, "edit", "Edit", .Secondary, .Xs, .None, "", false, Msg.EditPlugin { id: p.id.clone() })
+                                button(mut v, "del", "Delete", .DangerGhost, .Xs, .None, "", false, Msg.DeletePlugin { id: p.id.clone() })
                             })
                         })
                     }
@@ -196,53 +193,53 @@ fn draw_plugins_ui(s: App, mut v: ui.View<Msg>) {
 // ---- activity ----
 
 fn draw_activity_ui(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    v.col("activity", ui.Box { gap: 14.0, h: .Hug }, |mut v| {
-        v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
-            heading(mut v, t, "title", "Activity")
-            let subs = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+    v.col("activity", ui.Box { gap: 16.0, h: .Hug }, |mut v| {
+        v.row("toolbar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            let ts = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_text2()) })
             let start = if s.activity.len() > 0u64 { s.activity_offset + 1u64 } else { s.activity_offset }
-            v.text("count", "Showing ${start}–${s.activity_offset + s.activity.len()}", subs)
+            v.text("count", "Showing ${start}–${s.activity_offset + s.activity.len()}", ts)
             v.space()
-            btn(mut v, "refresh_act", "Refresh", .Secondary, Msg.Refresh)
         })
-        v.col("act_list", ui.Box { style: v.style(card_style(t)), gap: 6.0 }, |mut v| {
+        let list_st = v.style(card_style())
+        v.col("act_list", ui.Box { style: list_st, gap: 4.0 }, |mut v| {
             if s.activity.len() == 0u64 {
-                subtext(mut v, t, "none", "No activity entries.")
+                empty_state(mut v, "none", Icon.Activity, "No activity yet", "Changes to schedules, settings and jobs will be recorded here.")
             } else {
-                v.row("hdr", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
-                    let ths = th_style(mut v, t)
-                    v.text_box("c_time", "Time", .Fixed { pt: 190.0 }, .Hug, ths)
-                    v.text_box("c_type", "Type", .Fixed { pt: 95.0 }, .Hug, ths)
-                    v.text_box("c_desc", "Description", .Fill, .Hug, ths)
-                    v.text_box("c_user", "User", .Fixed { pt: 80.0 }, .Hug, ths)
+                v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(table_head_style()) }, |mut v| {
+                    let ths = st_label(mut v, c_muted())
+                    v.text_box("c_time", "TIME", .Fixed { pt: 165.0 }, .Hug, ths)
+                    v.text_box("c_type", "TYPE", .Fixed { pt: 110.0 }, .Hug, ths)
+                    v.text_box("c_desc", "DESCRIPTION", .Fill, .Hug, ths)
+                    v.text_box("c_user", "USER", .Fixed { pt: 80.0 }, .Hug, ths)
                     v.text_box("c_ip", "IP", .Fixed { pt: 105.0 }, .Hug, ths)
                 })
                 for i in 0..s.activity.len() {
                     if s.activity.get_view(i) is .Some(a) {
-                        v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
-                            mono_text(mut v, t, "time", fmt_ts(a.time), .Fixed { pt: 190.0 })
-                            v.col("typec", ui.Box { w: .Fixed { pt: 95.0 }, h: .Hug }, |mut v| {
-                                let tone: ui.kit.BadgeTone = if a.kind == "error" || a.kind == "warning" { .Warn } else { .Neutral }
-                                ui.kit.badge(mut v, "b", if a.kind.len() > 0u64 { a.kind } else { "event" }, tone, .Dark)
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(list_row_style()) }, |mut v| {
+                            v.text_box("time", fmt_short_ts(a.time), .Fixed { pt: 165.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.col("typec", ui.Box { w: .Fixed { pt: 110.0 }, h: .Hug }, |mut v| {
+                                let kind = if a.kind == "error" { 3u8 } else if a.kind == "warning" { 2u8 } else if a.kind == "job_complete" || a.kind == "job_success" { 1u8 } else if a.kind == "job_fail" { 3u8 } else { 0u8 }
+                                status_badge(mut v, "b", if a.kind.len() > 0u64 { a.kind } else { "event" }, kind)
                             })
                             v.col("descc", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
-                                v.text_box("d", a.description, .Fill, .Hug, body_style(mut v, t))
+                                v.text_box("d", a.description, .Fill, .Hug, st_text(mut v, 12.5, ui.FACE_REGULAR, c_text()))
                                 if a.details.len() > 0u64 && a.details != a.description {
-                                    let ds = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(t.subtle) })
-                                    v.text_box("det", a.details, .Fill, .Hug, ds)
+                                    v.text_box("det", a.details, .Fill, .Hug, st_mono(mut v, 11.0, c_muted()))
                                 }
                             })
-                            mono_text(mut v, t, "user", if a.username.len() > 0u64 { a.username } else { "—" }, .Fixed { pt: 80.0 })
-                            mono_text(mut v, t, "ip", if a.ip.len() > 0u64 { a.ip } else { "—" }, .Fixed { pt: 105.0 })
+                            v.text_box("user", if a.username.len() > 0u64 { a.username } else { "—" }, .Fixed { pt: 80.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
+                            v.text_box("ip", if a.ip.len() > 0u64 { a.ip } else { "—" }, .Fixed { pt: 105.0 }, .Hug, st_mono(mut v, 11.5, c_text2()))
                         })
                     }
                 }
             }
-            v.row("pager", ui.Box { h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
-                btn_disabled(mut v, "prev", "← Prev", .Secondary, s.activity_offset == 0u64, Msg.ActivityPrev)
-                btn_disabled(mut v, "next", "Next →", .Secondary, !s.activity_has_more, Msg.ActivityNext)
-                let os = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+            let div_st = v.style(ui.Style { bg: .Some(c_border_soft()) })
+            v.rect("pager_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
+            v.row("pager", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                button(mut v, "prev", "Prev", .Secondary, .Xs, .Some(Icon.ArrowLeft), "", s.activity_offset == 0u64, Msg.ActivityPrev)
+                button(mut v, "next", "Next", .Secondary, .Xs, .Some(Icon.ArrowRight), "", !s.activity_has_more, Msg.ActivityNext)
+                v.space()
+                let os = st_mono(mut v, 11.0, c_muted())
                 v.text("off", "offset ${s.activity_offset} · 50 per page", os)
             })
         })
@@ -252,89 +249,103 @@ fn draw_activity_ui(s: App, mut v: ui.View<Msg>) {
 // ---- API keys ----
 
 fn draw_api_keys_ui(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    v.col("apikeys", ui.Box { gap: 14.0, h: .Hug }, |mut v| {
-        v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
-            heading(mut v, t, "title", "API Keys")
-            let subs = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.muted) })
-            v.text("count", "${s.api_keys.len()} keys", subs)
+    v.col("apikeys", ui.Box { gap: 16.0, h: .Hug }, |mut v| {
+        v.row("toolbar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            let ts = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_text2()) })
+            v.text("count", "${s.api_keys.len()} keys", ts)
             v.space()
-            btn(mut v, "refresh_keys", "Refresh", .Secondary, Msg.Refresh)
-            btn_md(mut v, "new_key", "New API Key", .Primary, Msg.NewApiKey)
+            button(mut v, "new_key", "New API Key", .Primary, .Md, .Some(Icon.Plus), "", false, Msg.NewApiKey)
         })
         if s.new_api_key.len() > 0u64 {
-            let bg = ui.Color.over_srgb(t.surface, col_ok(), 0.14)
-            let st = v.style(ui.Style { bg: .Some(bg), border_w: 1.0, border: .Some(col_ok().with_alpha(0.45)), radius: 8.0, pad: ui.Insets.all(12.0) })
-            v.col("new_key_box", ui.Box { style: st, gap: 6.0 }, |mut v| {
-                v.row("r1", ui.Box { h: .Hug, align: .Center }, |mut v| {
-                    let hs = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(col_ok()) })
-                    v.text("h", "New API key created — copy it now", hs)
-                    v.space()
-                    btn(mut v, "dismiss_key", "Dismiss", .Ghost, Msg.DismissNewKey)
+            let st = v.style(ui.Style {
+                pad: ui.Insets.all(14.0)
+                radius: 10.0
+                bg: .Some(c_tint_on(c_canvas(), c_success(), 0.10))
+                border_w: 1.0
+                border: .Some(c_success().with_alpha(0.30))
+            })
+            v.col("new_key_box", ui.Box { w: .Fill, h: .Hug, style: st, gap: 8.0 }, |mut v| {
+                v.row("r1", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                    icon(mut v, "ic", Icon.KeyRound, 15.0, c_success())
+                    let hs = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(c_success()) })
+                    v.text_box("h", "New API key created — copy it now, it is only shown once", .Fill, .Hug, hs)
+                    button(mut v, "dismiss_key", "Dismiss", .Ghost, .Xs, .None, "", false, Msg.DismissNewKey)
                 })
-                let ks = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MONO), color: .Some(t.text) })
+                let ks = v.style(ui.Style {
+                    font: ui.Font.sized(12.5, ui.FACE_MONO)
+                    color: .Some(c_text())
+                    bg: .Some(ui.Color.from_rgb(0x0A0C0Fu32, 1.0))
+                    border_w: 1.0
+                    border: .Some(c_border_soft())
+                    radius: 6.0
+                    pad: ui.Insets.xy(10.0, 8.0)
+                })
                 v.text_box("key", s.new_api_key, .Fill, .Hug, ks)
             })
         }
         if s.key_form_open {
             let f = s.key_form
-            v.col("key_form_${f.gen}", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
-                let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-                v.text("h", "Create API Key", hs)
+            let form_st = v.style(card_style())
+            v.col("key_form_${f.gen}", ui.Box { style: form_st, gap: 14.0 }, |mut v| {
+                section_title(mut v, "h", "Create API Key", "Keys authenticate local automation against the loopback REST API.")
                 if f.error.len() > 0u64 {
-                    ui.kit.callout(mut v, "key_err", .Danger, "Could not create key", f.error, .Dark)
+                    error_callout(mut v, "key_err", "Could not create key", f.error)
                 }
                 let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
-                v.grid("kgrid", ui.Box { gap: 10.0 }, cols, |mut v| {
-                    lfield(mut v, t, "k_title", "Title", f.title, |move txt| .ApiKeyTitle(move txt))
-                    lfield(mut v, t, "k_desc", "Description", f.description, |move txt| .ApiKeyDescription(move txt))
+                v.grid("kgrid", ui.Box { gap: 12.0 }, cols, |mut v| {
+                    lfield(mut v, "k_title", "Title", f.title, |move txt| .ApiKeyTitle(move txt))
+                    lfield(mut v, "k_desc", "Description", f.description, |move txt| .ApiKeyDescription(move txt))
                 })
-                v.row("ksw", ui.Box { h: .Hug, gap: 24.0, align: .Center }, |mut v| {
-                    ui.kit.switch(mut v, "k_en", "Enabled", f.enabled, .ApiKeyToggleEnabled, .Dark)
-                    ui.kit.switch(mut v, "k_admin", "Admin (all privileges)", f.admin, .ApiKeyToggleAdmin, .Dark)
+                v.row("ksw", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                    toggle_chip(mut v, "k_en", "Enabled", f.enabled, false, .ApiKeyToggleEnabled)
+                    toggle_chip(mut v, "k_admin", "Admin (all privileges)", f.admin, false, .ApiKeyToggleAdmin)
                 })
-                mini_label(mut v, t, "Privileges")
+                field_label(mut v, "Privileges")
                 let pcols: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
                 v.grid("pgrid", ui.Box { gap: 8.0 }, pcols, |mut v| {
-                    ui.kit.switch(mut v, "p_create", "create_events", f.create_events, .ApiKeyTogglePriv { which: .CreateEvents }, .Dark)
-                    ui.kit.switch(mut v, "p_edit", "edit_events", f.edit_events, .ApiKeyTogglePriv { which: .EditEvents }, .Dark)
-                    ui.kit.switch(mut v, "p_del", "delete_events", f.delete_events, .ApiKeyTogglePriv { which: .DeleteEvents }, .Dark)
-                    ui.kit.switch(mut v, "p_run", "run_events", f.run_events, .ApiKeyTogglePriv { which: .RunEvents }, .Dark)
-                    ui.kit.switch(mut v, "p_abort", "abort_events", f.abort_events, .ApiKeyTogglePriv { which: .AbortEvents }, .Dark)
-                    ui.kit.switch(mut v, "p_state", "state_update", f.state_update, .ApiKeyTogglePriv { which: .StateUpdate }, .Dark)
-                    ui.kit.switch(mut v, "p_ro", "job_read_only", f.job_read_only, .ApiKeyTogglePriv { which: .JobReadOnly }, .Dark)
+                    toggle_chip(mut v, "p_create", "create_events", f.create_events, false, .ApiKeyTogglePriv { which: .CreateEvents })
+                    toggle_chip(mut v, "p_edit", "edit_events", f.edit_events, false, .ApiKeyTogglePriv { which: .EditEvents })
+                    toggle_chip(mut v, "p_del", "delete_events", f.delete_events, false, .ApiKeyTogglePriv { which: .DeleteEvents })
+                    toggle_chip(mut v, "p_run", "run_events", f.run_events, false, .ApiKeyTogglePriv { which: .RunEvents })
+                    toggle_chip(mut v, "p_abort", "abort_events", f.abort_events, false, .ApiKeyTogglePriv { which: .AbortEvents })
+                    toggle_chip(mut v, "p_state", "state_update", f.state_update, false, .ApiKeyTogglePriv { which: .StateUpdate })
+                    toggle_chip(mut v, "p_ro", "job_read_only", f.job_read_only, false, .ApiKeyTogglePriv { which: .JobReadOnly })
                 })
-                v.row("kbtn", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
-                    btn(mut v, "key_save", "Create Key", .Primary, Msg.ApiKeySave)
-                    btn(mut v, "key_cancel", "Cancel", .Ghost, Msg.ApiKeyCancel)
+                v.row("kbtn", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    v.space()
+                    button(mut v, "key_cancel", "Cancel", .Ghost, .Sm, .None, "", false, Msg.ApiKeyCancel)
+                    button(mut v, "key_save", "Create Key", .Primary, .Sm, .Some(Icon.Check), "", false, Msg.ApiKeySave)
                 })
             })
         }
-        v.col("key_list", ui.Box { style: v.style(card_style(t)), gap: 6.0 }, |mut v| {
+        let list_st = v.style(card_style())
+        v.col("key_list", ui.Box { style: list_st, gap: 4.0 }, |mut v| {
             if s.api_keys.len() == 0u64 {
-                subtext(mut v, t, "none", "No API keys loaded.")
+                empty_state(mut v, "none", Icon.KeyRound, "No API keys", "Create a key to call the local REST API from scripts.")
             } else {
                 for i in 0..s.api_keys.len() {
                     if s.api_keys.get_view(i) is .Some(k) {
-                        v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
-                            v.col("kc", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
-                                v.row("trow", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
-                                    v.text_box("t", if k.title.len() > 0u64 { k.title } else { "Untitled key" }, .Hug, .Hug, body_style(mut v, t))
-                                    ui.kit.badge(mut v, "ab", if k.admin { "admin" } else { "scoped" }, if k.admin { .Accent } else { .Neutral }, .Dark)
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: v.style(list_row_style()) }, |mut v| {
+                            v.col("kc", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                                v.row("trow", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                                    v.text_box("t", if k.title.len() > 0u64 { k.title } else { "Untitled key" }, .Hug, .Hug, st_text(mut v, 13.0, ui.FACE_MEDIUM, c_text()))
+                                    status_badge(mut v, "ab", if k.admin { "admin" } else { "scoped" }, if k.admin { 5u8 } else { 0u8 })
                                 })
                                 if k.description.len() > 0u64 {
-                                    let ds = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
-                                    v.text_box("d", k.description, .Fill, .Hug, ds)
+                                    v.text_box("d", k.description, .Fill, .Hug, st_text(mut v, 11.5, ui.FACE_REGULAR, c_muted()))
                                 }
-                                let ks = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(t.subtle) })
-                                v.text_box("key", k.key, .Fill, .Hug, ks)
+                                v.text_box("key", k.key, .Fill, .Hug, st_mono(mut v, 11.0, c_muted()))
                             })
-                            v.col("ken", ui.Box { w: .Fixed { pt: 96.0 }, h: .Hug }, |mut v| {
-                                ui.kit.switch_compact(mut v, "en", if k.enabled { "on" } else { "off" }, k.enabled, .ApiKeyToggle { id: k.key.clone() }, .Dark)
+                            if k.enabled {
+                                status_badge(mut v, "enbadge", "enabled", 1u8)
+                            } else {
+                                status_badge(mut v, "enbadge", "disabled", 0u8)
+                            }
+                            v.row("ktoggle", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .Center, justify: .Center }, |mut v| {
+                                v.on_click(.ApiKeyToggle { id: k.key.clone() })
+                                toggle_track(mut v, "en", k.enabled, false)
                             })
-                            v.col("kact", ui.Box { w: .Fixed { pt: 80.0 }, h: .Hug }, |mut v| {
-                                btn(mut v, "del", "Delete", .Danger, .ApiKeyDelete { id: k.key.clone() })
-                            })
+                            button(mut v, "del", "Delete", .DangerGhost, .Xs, .None, "", false, .ApiKeyDelete { id: k.key.clone() })
                         })
                     }
                 }
@@ -346,62 +357,64 @@ fn draw_api_keys_ui(s: App, mut v: ui.View<Msg>) {
 // ---- settings ----
 
 fn draw_settings_ui(s: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
     let f = s.settings
-    v.col("settings_${s.settings_gen}", ui.Box { gap: 14.0, h: .Hug }, |mut v| {
-        v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
-            heading(mut v, t, "title", "Settings")
+    v.col("settings_${s.settings_gen}", ui.Box { gap: 16.0, h: .Hug }, |mut v| {
+        v.row("toolbar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            let ts = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_text2()) })
+            v.text("hint", "Changes apply to the local daemon", ts)
             v.space()
-            btn_md(mut v, "settings_save_top", "Save Settings", .Primary, Msg.SettingsSave)
-            btn_md(mut v, "settings_refresh", "Reload", .Secondary, Msg.Refresh)
+            button(mut v, "settings_save_top", "Save Settings", .Primary, .Md, .Some(Icon.Check), "", false, Msg.SettingsSave)
         })
-        v.col("sched_card", ui.Box { style: v.style(card_style(t)), gap: 8.0 }, |mut v| {
-            let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-            v.text("h", "Scheduler", hs)
-            v.row("row", ui.Box { h: .Hug, align: .Center, gap: 12.0 }, |mut v| {
-                ui.kit.switch(mut v, "set_master", if s.master_enabled { "Scheduler running" } else { "Scheduler paused" }, s.master_enabled, .ToggleMaster, .Dark)
-                subtext(mut v, t, "hint", "Pausing the scheduler stops timed launches; manual Run still works.")
+        let sc_st = v.style(card_style())
+        v.col("sched_card", ui.Box { w: .Fill, h: .Hug, style: sc_st, gap: 12.0 }, |mut v| {
+            section_title(mut v, "h", "Scheduler", "Pausing the scheduler stops timed launches; manual Run still works.")
+            v.row("row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, |mut v| {
+                toggle_chip(mut v, "set_master", if s.master_enabled { "Scheduler running" } else { "Scheduler paused" }, s.master_enabled, false, .ToggleMaster)
+                v.space()
+                let hint = if s.master_enabled { "Timed launches are armed" } else { "Timed launches are on hold" }
+                v.text("state_hint", hint, st_text(mut v, 12.0, ui.FACE_REGULAR, c_muted()))
             })
         })
-        v.col("smtp_card", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
-            let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-            v.text("h", "SMTP Email Notifications", hs)
+        let smtp_st = v.style(card_style())
+        v.col("smtp_card", ui.Box { style: smtp_st, gap: 14.0 }, |mut v| {
+            section_title(mut v, "h", "SMTP Email Notifications", "Outgoing mail server used for success and failure notifications.")
             if f.smtp_pass_set {
-                let ws = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_info()) })
-                v.text("pass_hint", "SMTP password is configured on the server. Leave the password blank to keep it.", ws)
+                let ws = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_info()) })
+                v.text_box("pass_hint", "SMTP password is configured on the server. Leave the password blank to keep it.", .Fill, .Hug, ws)
             }
             let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
-            v.grid("sgrid", ui.Box { gap: 10.0 }, cols, |mut v| {
-                lfield(mut v, t, "s_host", "SMTP hostname", f.smtp_hostname, |move txt| .SettingsEdit { field: .SmtpHostname, text: move txt })
-                lfield(mut v, t, "s_port", "SMTP port", f.smtp_port, |move txt| .SettingsEdit { field: .SmtpPort, text: move txt })
-                lfield(mut v, t, "s_user", "SMTP username", f.smtp_user, |move txt| .SettingsEdit { field: .SmtpUser, text: move txt })
-                lfield(mut v, t, "s_pass", "SMTP password (leave blank to keep)", f.smtp_pass, |move txt| .SettingsEdit { field: .SmtpPass, text: move txt })
-                lfield(mut v, t, "s_from", "From address", f.email_from, |move txt| .SettingsEdit { field: .EmailFrom, text: move txt })
+            v.grid("sgrid", ui.Box { gap: 12.0 }, cols, |mut v| {
+                lfield(mut v, "s_host", "SMTP hostname", f.smtp_hostname, |move txt| .SettingsEdit { field: .SmtpHostname, text: move txt })
+                lfield(mut v, "s_port", "SMTP port", f.smtp_port, |move txt| .SettingsEdit { field: .SmtpPort, text: move txt })
+                lfield(mut v, "s_user", "SMTP username", f.smtp_user, |move txt| .SettingsEdit { field: .SmtpUser, text: move txt })
+                lfield(mut v, "s_pass", "SMTP password (leave blank to keep)", f.smtp_pass, |move txt| .SettingsEdit { field: .SmtpPass, text: move txt })
+                lfield(mut v, "s_from", "From address", f.email_from, |move txt| .SettingsEdit { field: .EmailFrom, text: move txt })
             })
-            ui.kit.switch(mut v, "s_tls", "Use SMTP TLS", f.smtp_tls, .SettingsToggleTls, .Dark)
+            toggle_chip(mut v, "s_tls", "Use SMTP TLS", f.smtp_tls, false, .SettingsToggleTls)
         })
-        v.col("web_card", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
-            let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-            v.text("h", "Web & App URLs", hs)
+        let web_st = v.style(card_style())
+        v.col("web_card", ui.Box { style: web_st, gap: 14.0 }, |mut v| {
+            section_title(mut v, "h", "Web & App URLs", "Public URLs included in notifications and web hook payloads.")
             let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
-            v.grid("wgrid", ui.Box { gap: 10.0 }, cols, |mut v| {
-                lfield(mut v, t, "w_base", "Base app URL", f.base_app_url, |move txt| .SettingsEdit { field: .BaseAppUrl, text: move txt })
-                lfield(mut v, t, "w_hook", "Universal web hook URL", f.universal_web_hook, |move txt| .SettingsEdit { field: .UniversalWebHook, text: move txt })
+            v.grid("wgrid", ui.Box { gap: 12.0 }, cols, |mut v| {
+                lfield(mut v, "w_base", "Base app URL", f.base_app_url, |move txt| .SettingsEdit { field: .BaseAppUrl, text: move txt })
+                lfield(mut v, "w_hook", "Universal web hook URL", f.universal_web_hook, |move txt| .SettingsEdit { field: .UniversalWebHook, text: move txt })
             })
         })
-        v.col("limits_card", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
-            let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-            v.text("h", "Limits & Retention", hs)
+        let lim_st = v.style(card_style())
+        v.col("limits_card", ui.Box { style: lim_st, gap: 14.0 }, |mut v| {
+            section_title(mut v, "h", "Limits & Retention", "Global concurrency, history size and expiry.")
             let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
-            v.grid("lgrid", ui.Box { gap: 10.0 }, cols, |mut v| {
-                lfield(mut v, t, "l_maxjobs", "Max jobs globally (0 = unlimited)", f.max_jobs, |move txt| .SettingsEdit { field: .MaxJobs, text: move txt })
-                lfield(mut v, t, "l_rows", "list_row_max (history rows kept)", f.list_row_max, |move txt| .SettingsEdit { field: .ListRowMax, text: move txt })
-                lfield(mut v, t, "l_expire", "job_data_expire_days", f.job_data_expire_days, |move txt| .SettingsEdit { field: .JobDataExpireDays, text: move txt })
-                lfield(mut v, t, "l_timeout", "Default timeout (s)", f.default_timeout, |move txt| .SettingsEdit { field: .DefaultTimeout, text: move txt })
+            v.grid("lgrid", ui.Box { gap: 12.0 }, cols, |mut v| {
+                lfield(mut v, "l_maxjobs", "Max jobs globally (0 = unlimited)", f.max_jobs, |move txt| .SettingsEdit { field: .MaxJobs, text: move txt })
+                lfield(mut v, "l_rows", "list_row_max (history rows kept)", f.list_row_max, |move txt| .SettingsEdit { field: .ListRowMax, text: move txt })
+                lfield(mut v, "l_expire", "job_data_expire_days", f.job_data_expire_days, |move txt| .SettingsEdit { field: .JobDataExpireDays, text: move txt })
+                lfield(mut v, "l_timeout", "Default timeout (s)", f.default_timeout, |move txt| .SettingsEdit { field: .DefaultTimeout, text: move txt })
             })
         })
-        v.row("bottom", ui.Box { h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
-            btn_md(mut v, "settings_save_bottom", "Save Settings", .Primary, Msg.SettingsSave)
+        v.row("bottom", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+            v.space()
+            button(mut v, "settings_save_bottom", "Save Settings", .Primary, .Md, .Some(Icon.Check), "", false, Msg.SettingsSave)
         })
     })
 }
