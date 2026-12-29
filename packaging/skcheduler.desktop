@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=skcheduler
+Comment=Local desktop task scheduler
+Exec=skcheduler
+Icon=skcheduler
+Terminal=false
+Categories=Utility;Office;
+StartupWMClass=skcheduler
