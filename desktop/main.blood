@@ -1,3 +1,149 @@
 namespace skcheduler.desktop
 
-pub fn main() -> u8 { 0 }
+fn default_data_dir() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if xdg.len() > 0 {
+        return std.path.join(xdg, "skcheduler")
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() > 0 {
+        return std.path.join(home, ".local/share/skcheduler")
+    }
+    "/tmp/skcheduler"
+}
+
+fn read_key_file(data_dir: str) -> str needs { std.sys.Fs } {
+    let path = std.path.join(data_dir, "ui.key")
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    if text.len() == 0 { return "" }
+    let trimmed = text.trim()
+    trimmed.clone()
+}
+
+fn parse_config(args: Vec<str>) -> Config needs { std.sys.Env, std.sys.Fs } {
+    let cfg = Config {}
+    cfg.data_dir = default_data_dir()
+    let key_set = false
+    let api_set = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args.get_view(i) is .Some(av) {
+            let a = av
+            if a == "--api" && i + 1u64 < args.len() {
+                if args.get_view(i + 1u64) is .Some(v) { cfg.api_base = v.to_owned() }
+                api_set = true
+                i += 1u64
+            } else if a.starts_with("--api=") {
+                cfg.api_base = a[6u64..].clone()
+                api_set = true
+            } else if a == "--api-key" && i + 1u64 < args.len() {
+                if args.get_view(i + 1u64) is .Some(v) { cfg.api_key = v.to_owned() }
+                key_set = true
+                i += 1u64
+            } else if a.starts_with("--api-key=") {
+                cfg.api_key = a[10u64..].clone()
+                key_set = true
+            } else if a == "--data-dir" && i + 1u64 < args.len() {
+                if args.get_view(i + 1u64) is .Some(v) { cfg.data_dir = v.to_owned() }
+                i += 1u64
+            } else if a.starts_with("--data-dir=") {
+                cfg.data_dir = a[11u64..].clone()
+            }
+        }
+        i += 1u64
+    }
+    if !key_set {
+        cfg.api_key = read_key_file(cfg.data_dir)
+    }
+    let _ = api_set
+    if cfg.api_base.len() == 0 { cfg.api_base = DEFAULT_API }
+    while cfg.api_base.ends_with("/") && cfg.api_base.len() > 1u64 {
+        let n = cfg.api_base.len() - 1u64
+        cfg.api_base = cfg.api_base[0u64..n].clone()
+    }
+    cfg
+}
+
+fn run_ui(mut app: App) -> u8 needs { ui.WindowHost, http.Client } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_quit_policy(.LastWindowClosed)
+    let opened = false
+    let clean = true
+    defer { if !clean { r.abort_turn() } }
+
+    while !r.should_exit() {
+        clean = false
+        r.sh.clear()
+        r.sh.window(ui.app.MAIN, "skcheduler", 1280.0, 840.0)
+        r.sh.every("tick", std.time.millis(3000), Msg.Tick)
+        r.reconcile_windows()
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
+            opened = true
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { clean = true; return 0u8 }
+                    let qp = r.maybe_queue_quit()
+                    if !(qp is .Done) {
+                        pump = move qp
+                        continue
+                    }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        draw(app, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    update(mut app, move msg, mut sink)
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => {
+                    pump = .Done
+                }
+            }
+        }
+        clean = true
+    }
+    0u8
+}
+
+fn print_usage() needs { std.sys.Stdio } {
+    let msg = "Usage: skcheduler [--api URL] [--api-key KEY] [--data-dir DIR]\n  Defaults: --api http://127.0.0.1:3012, data dir $$XDG_DATA_HOME/skcheduler or ~/.local/share/skcheduler\n  Without --api-key the desktop reads <data-dir>/ui.key (written by skchedulerd).\n"
+    std.sys.Stdio.write_out(msg) ?? ()
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let args = std.os.args()
+        let help = false
+        for a in args {
+            if a == "--help" || a == "-h" { help = true }
+        }
+        if help {
+            print_usage()
+            return 0u8
+        }
+        let cfg = parse_config(args)
+        let app = App { api_base: cfg.api_base, api_key: cfg.api_key, data_dir: cfg.data_dir }
+        boot(mut app)
+        run_ui(mut app)
+    }
+}

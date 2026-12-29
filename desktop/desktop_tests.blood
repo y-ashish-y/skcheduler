@@ -1,0 +1,223 @@
+/// Headless tests for the desktop app: pure helpers, state transitions, and drawing.
+namespace skcheduler.desktop
+
+priv fn sample_app() -> App {
+    let events: Vec<EventRow> = []
+    events.push(EventRow {
+        id: "ev000001"
+        title: "Daily backup"
+        enabled: true
+        category: "general"
+        plugin: "shell"
+        timezone: "UTC"
+        timing: Timing { present: true, minutes: [0u64], hours: [2u64] }
+    })
+    let categories: Vec<CategoryRow> = []
+    categories.push(CategoryRow { id: "general", title: "General", enabled: true, description: "Default" })
+    let params: Vec<ParamInfo> = []
+    params.push(ParamInfo { id: "script", label: "Script", kind: "textarea", value: "" })
+    let plugins: Vec<PluginRow> = []
+    plugins.push(PluginRow { id: "shell", title: "Shell Plugin", enabled: true, executable: "builtin:shell", params: params })
+    let active: Vec<JobRow> = []
+    active.push(JobRow { id: "jactive001", event: "ev000001", event_title: "Daily backup", title: "Daily backup",
+        status: "active", progress: 0.45, elapsed: 12.4, cpu_current: 5.0, cpu_max: 8.0,
+        mem_current: 2048.0, mem_max: 4096.0, log_file_size: 100u64, time_start: 1767040000.0 })
+    let history: Vec<JobRow> = []
+    history.push(JobRow { id: "jhist0001", event: "ev000001", event_title: "Daily backup", title: "Daily backup",
+        status: "complete", complete: true, code: 0i64, description: "Success!", elapsed: 12.3,
+        time_start: 1767040000.0, time_end: 1767040012.3, source: "Scheduler" })
+    let upcoming: Vec<UpcomingRow> = []
+    upcoming.push(UpcomingRow { id: "ev000001", title: "Daily backup", category: "general", plugin: "shell",
+        time: 1767050000.0, scheduled_time: 1767050000.0, countdown: 3600.0 })
+    let activity: Vec<ActivityRow> = []
+    activity.push(ActivityRow { id: "act1", time: 1767040000.0, kind: "job_complete", description: "Job completed", username: "admin", ip: "127.0.0.1", details: "code=0" })
+    let keys: Vec<ApiKeyRow> = []
+    keys.push(ApiKeyRow { key: "abcdef0123456789abcdef0123456789", title: "Desktop", description: "key", enabled: true, admin: true, created: 1767040000.0 })
+    App {
+        connected: true
+        server_version: "0.1.0"
+        server_hostname: "localhost"
+        master_enabled: true
+        master_loaded: true
+        dash_stats: DashboardStats { events: 1u64, categories: 1u64, plugins: 1u64, jobs_completed_today: 3u64, jobs_failed_today: 0u64, active_jobs: 1u64, queued_jobs: 1u64, success_rate: 100.0 }
+        upcoming: upcoming
+        active_jobs: active.clone()
+        history_jobs: history.clone()
+        queue_jobs: active
+        events: events
+        categories: categories
+        plugins: plugins
+        activity: activity
+        api_keys: keys
+        settings: SettingsForm { smtp_port: "587", max_jobs: "10", list_row_max: "1000", job_data_expire_days: "30", default_timeout: "0" }
+        stats: EventStatsData { event_title: "Daily backup", total: 10u64, success: 9u64, fail: 1u64, success_rate: 90.0, avg_elapsed: 11.0, history: history }
+    }
+}
+
+priv fn test_nav_id(screen: str) -> ui.Id {
+    ui.key("root").child("sidebar").child("nav").child(screen)
+}
+
+priv fn tupd(mut app: App, move msg: Msg) needs { http.Client } {
+    let c = ui.Cmds.new<Msg>()
+    update(mut app, move msg, mut c)
+}
+
+test "timing list parser, crontab import, and summary" {
+    let .Some(mins) = parse_list_text("0,30", 0u64, 59u64, false) else { assert false; return }
+    assert mins.len() == 2u64 && mins[0u64] == 0u64 && mins[1u64] == 30u64
+    let .Some(range) = parse_list_text("1-5", 1u64, 12u64, false) else { assert false; return }
+    assert range.len() == 5u64 && range[0u64] == 1u64 && range[4u64] == 5u64
+    let .Some(stepped) = parse_list_text("*/15", 0u64, 59u64, false) else { assert false; return }
+    assert stepped.len() == 4u64 && stepped[1u64] == 15u64 && stepped[3u64] == 45u64
+    let .Some(wild) = parse_list_text("*", 0u64, 59u64, false) else { assert false; return }
+    assert wild.len() == 0u64
+    let .Some(wk) = parse_list_text("0,7", 0u64, 7u64, true) else { assert false; return }
+    assert wk.len() == 1u64 && wk[0u64] == 0u64
+    assert parse_list_text("bad", 0u64, 59u64, false) is .None
+    assert parse_list_text("60", 0u64, 59u64, false) is .None
+    let .Some(zero) = parse_list_text("0", 0u64, 59u64, false) else { assert false; return }
+    assert zero.len() == 1u64 && zero[0u64] == 0u64
+
+    let .Some(c) = parse_crontab("30 4 * * 1-5") else { assert false; return }
+    assert c.minutes.len() == 1u64 && c.minutes[0u64] == 30u64
+    assert c.hours.len() == 1u64 && c.hours[0u64] == 4u64
+    assert c.days.len() == 0u64
+    assert c.months.len() == 0u64
+    assert c.weekdays.len() == 5u64 && c.weekdays[0u64] == 1u64 && c.weekdays[4u64] == 5u64
+    assert parse_crontab("0 9 * *") is .None
+    let .Some(star) = parse_crontab("* * * * *") else { assert false; return }
+    assert star.minutes.len() == 0u64 && star.hours.len() == 0u64
+
+    assert timing_summary(Timing {}) == "On demand"
+    assert timing_summary(Timing { present: true }) == "Every minute"
+    let tr = Timing { present: true, minutes: [0u64, 30u64], hours: [2u64] }
+    assert timing_summary(tr) == "min 0,30 · hour 2"
+}
+
+test "JSON response parsing and API envelope inspection" {
+    let body = "{\"code\":0,\"rows\":[{\"id\":\"ev1\",\"title\":\"T\",\"enabled\":1,\"category\":\"general\",\"plugin\":\"shell\",\"timezone\":\"UTC\",\"timing\":{\"minutes\":[0,15]}}]}"
+    let .Ok(ev) = parse_rows_events_body(body) else { assert false; return }
+    assert ev.len() == 1u64
+    assert ev[0u64].id == "ev1" && ev[0u64].enabled && ev[0u64].title == "T"
+    assert ev[0u64].timing.present && ev[0u64].timing.minutes.len() == 2u64 && ev[0u64].timing.minutes[1u64] == 15u64
+
+    let full_body = "{\"code\":0,\"event\":{\"id\":\"ev1\",\"title\":\"D\",\"enabled\":true,\"category\":\"general\",\"plugin\":\"shell\",\"timezone\":\"UTC\",\"timing\":{\"hours\":[2]},\"params\":{\"script\":\"echo hi\"},\"timeout\":30,\"queue\":true}}"
+    let .Ok(f) = parse_event_body(full_body) else { assert false; return }
+    assert f.title == "D" && f.timeout == 30u64 && f.queue && f.params.len() == 1u64 && f.params[0u64].key == "script"
+    assert f.timing.present && f.timing.hours[0u64] == 2u64
+
+    let job_body = "{\"code\":0,\"rows\":[{\"id\":\"j1\",\"event\":\"ev1\",\"event_title\":\"D\",\"status\":\"complete\",\"complete\":1,\"code\":0,\"description\":\"ok\",\"elapsed\":1.5,\"cpu\":{\"current\":2,\"max\":4},\"mem\":{\"current\":1024,\"max\":2048},\"perf\":\"scale=1\"}]}"
+    let .Ok(js) = parse_history_body(job_body) else { assert false; return }
+    assert js.len() == 1u64
+    assert js[0u64].id == "j1" && js[0u64].complete && js[0u64].cpu_current == 2.0 && js[0u64].mem_max == 2048.0 && js[0u64].perf == "scale=1"
+    assert fmt_ts(1767040000.0).len() > 10u64
+    assert fmt_bytes(2048u64) == "2.0 KiB"
+
+    assert inspect_api_body("{\"code\":0}").0
+    let err = inspect_api_body("{\"code\":\"validation\",\"description\":\"Title required\"}")
+    assert !err.0 && err.1 == "Title required [validation]"
+    assert !inspect_api_body("not json").0
+    assert extract_ids_text("{\"code\":0,\"ids\":[\"j1\",\"j2\"]}") == "j1, j2"
+    assert extract_key("{\"code\":0,\"id\":\"x\",\"key\":\"abc\"}") == "abc"
+}
+
+test "Scene draws all screens headlessly and handles navigation" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let w = ui.Scene.open<Msg>(512, 1280.0, 840.0)
+        let sh = ui.FakeShell {}
+        let app = sample_app()
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+        assert w.node_count() > 20u64
+
+        // Every screen renders sample data without trapping.
+        let screens: [Screen; 9] = [.Dashboard, .Schedule, .Jobs, .Categories, .Plugins, .Activity, .ApiKeys, .Settings, .EventStats]
+        for sc in screens {
+            let a2 = sample_app()
+            a2.screen = sc
+            let s2 = ui.Scene.open<Msg>(256, 1280.0, 840.0)
+            let sh2 = ui.FakeShell {}
+            let _ = s2.step_with(a2, mut sh2, ui.OutlineText {}, draw)
+            assert s2.node_count() > 5u64
+        }
+
+        // Job detail draws with log.
+        let a3 = sample_app()
+        a3.job_detail_open = true
+        a3.selected_job = a3.active_jobs[0u64].clone()
+        a3.selected_job_log = "line one\nline two"
+        let s3 = ui.Scene.open<Msg>(256, 1280.0, 840.0)
+        let sh3 = ui.FakeShell {}
+        let _ = s3.step_with(a3, mut sh3, ui.OutlineText {}, draw)
+        assert s3.node_count() > 10u64
+
+        // Navigation through the nav button id.
+        let nav = test_nav_id("nav_schedule")
+        assert w.control(nav) is .Some(_)
+        w.input_with(mut app, ui.Input.Activate { id: nav }, draw, { mut s, move m, move cmds => {
+            let c = move cmds
+            update(mut s, move m, mut c)
+            c
+        } })
+        assert app.screen is .Schedule
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+        assert w.node_count() > 20u64
+    }
+}
+
+test "event editor state transitions, validation, and crontab import" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let app = sample_app()
+        app.screen = .EventEditor
+        open_event_editor_new(mut app)
+        assert app.editor_open && app.editor.id == "" && app.editor.plugin == "shell"
+        assert app.editor.category == "general" && app.editor.title == ""
+        assert app.editor.script_lines.len() >= 1u64
+
+        tupd(mut app, Msg.EditorTitle("Nightly".clone()))
+        assert app.editor.title == "Nightly"
+        tupd(mut app, Msg.EditorTiming { field: .Minutes, text: "15,45".clone() })
+        assert app.editor.minutes_text == "15,45"
+        tupd(mut app, Msg.EditorTiming { field: .Minutes, text: "15,45".clone() })
+        let before = app.editor.script_lines.len()
+        tupd(mut app, Msg.ScriptLineAdd)
+        assert app.editor.script_lines.len() == before + 1u64
+        tupd(mut app, Msg.EditorScriptLine { index: 0u64, text: "echo hi".clone() })
+        assert app.editor.script_lines[0u64] == "echo hi"
+        tupd(mut app, Msg.EditorCrontab("30 4 * * 1-5".clone()))
+        tupd(mut app, Msg.ApplyCrontab)
+        assert app.editor.minutes_text == "30" && app.editor.hours_text == "4"
+        assert app.editor.weekdays_text == "1,2,3,4,5" && app.editor.days_text == ""
+
+        let .Ok(txt) = build_editor_body(app.editor) else { assert false; return }
+        assert txt.contains("\"title\":\"Nightly\"")
+        assert txt.contains("\"minutes\":[30]")
+        assert txt.contains("\"weekdays\":[1,2,3,4,5]")
+        assert txt.contains("\"script\":\"echo hi\\n\"")
+        assert txt.contains("\"timeout\":0") && txt.contains("\"max_children\":1")
+
+        // Empty title is rejected before any API call.
+        tupd(mut app, Msg.EditorTitle("".clone()))
+        tupd(mut app, Msg.EditorSave)
+        assert app.editor.error == "Title is required"
+        assert app.editor_open
+
+        // Plugin switch rebuilds params from the selected plugin schema.
+        tupd(mut app, Msg.EditorTitle("Second".clone()))
+        app.plugins.push(PluginRow { id: "http", title: "HTTP Plugin", enabled: true, executable: "builtin:http",
+            params: [ParamInfo { id: "url", label: "URL", kind: "text", value: "" }, ParamInfo { id: "method", label: "Method", kind: "menu", value: "GET" }] })
+        let ix = app.plugins.len() - 1u64
+        tupd(mut app, Msg.PickEditorPlugin(ix))
+        assert app.editor.plugin == "http" && app.editor.params.len() == 2u64
+        assert app.editor.params[0u64].id == "url" && app.editor.params[1u64].value == "GET"
+        tupd(mut app, Msg.EditorParamValue { index: 0u64, text: "http://127.0.0.1".clone() })
+        let .Ok(t2) = build_editor_body(app.editor) else { assert false; return }
+        assert t2.contains("\"url\":\"http://127.0.0.1\"")
+
+        // The full editor draw works headlessly.
+        let w = ui.Scene.open<Msg>(512, 1280.0, 840.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+        assert w.node_count() > 30u64
+    }
+}

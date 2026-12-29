@@ -488,3 +488,74 @@ test "perf_to_string formats objects and strings" {
     assert perf_to_string(v) == "db=1.5&http=2"
     assert perf_to_string(jstrv("scale=1&total=2")) == "scale=1&total=2"
 }
+
+// ---- process sampling (Linux /proc, direct process) ----
+
+pub fn split_ws(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: str = ""
+    let raw = std.bytes.of_str(text)
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            if cur.len() > 0 { out.push(cur.clone()); cur.clear() }
+        } else {
+            std.text.push_byte(mut cur, b)
+        }
+    }
+    if cur.len() > 0 { out.push(cur.clone()) }
+    out
+}
+
+// Returns (utime+stime clock ticks, resident bytes) for a pid from /proc, or None if gone.
+pub fn proc_sample(pid: u64) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    let statm_path = "/proc/${pid}/statm"
+    let statm = try { std.sys.Fs.read_text(statm_path)? } catch { _ => return .None }
+    let mfields = split_ws(statm.clone())
+    if mfields.len() < 2u64 { return .None }
+    let rss_pages = try { std.num.parse_u64(mfields[1].clone())? } catch { _ => return .None }
+    let rss = rss_pages * 4096u64
+    let stat_path = "/proc/${pid}/stat"
+    let stat = try { std.sys.Fs.read_text(stat_path)? } catch { _ => return .None }
+    // Field 2 (comm) is parenthesized and may contain spaces; find the last ')'.
+    let raw = std.bytes.of_str(stat)
+    let close: i64 = -1
+    for i in 0..raw.len() {
+        if raw[i] == 41u8 { close = i.to_i64() }
+    }
+    if close < 0 { return .None }
+    let tail = stat[close.to_u64() + 1u64..].trim()
+    let fields = split_ws(tail.clone())
+    // fields[0] is state (field 3); utime is field 14 -> index 11, stime field 15 -> index 12.
+    if fields.len() < 13u64 { return .None }
+    let ut = try { std.num.parse_u64(fields[11].clone())? } catch { _ => return .None }
+    let st = try { std.num.parse_u64(fields[12].clone())? } catch { _ => return .None }
+    .Some((ut + st, rss))
+}
+
+pub fn usage_add(usage: Usage, value: f64) -> Usage {
+    let out = usage.clone()
+    if out.count == 0 {
+        out.min = value; out.max = value; out.total = value; out.count = 1; out.current = value
+    } else {
+        if value < out.min { out.min = value }
+        if value > out.max { out.max = value }
+        out.total += value
+        out.count += 1
+        out.current = value
+    }
+    out
+}
+
+test "split_ws tokenizes" {
+    let xs = split_ws("  a b\tc\n")
+    assert xs.len() == 3 && xs[0] == "a" && xs[2] == "c"
+}
+
+test "proc_sample reads this test process" {
+    provide { std.sys.Host } {
+        let pid = std.sys.Process.pid().to_u64()
+        let sampled = proc_sample(pid)
+        assert sampled is .Some(_)
+    }
+}

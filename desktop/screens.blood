@@ -1,0 +1,359 @@
+/// Screen implementations (part 1): schedule, event editor, event stats.
+namespace skcheduler.desktop
+
+fn mini_label(mut v: ui.View<Msg>, t: ui.Theme, text: str) {
+    let st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(t.muted) })
+    v.text("minilbl", text, st)
+}
+
+// ---- schedule ----
+
+fn draw_schedule_ui(s: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.col("schedule", ui.Box { gap: 14.0, h: .Hug }, |mut v| {
+        v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            heading(mut v, t, "title", "Schedule")
+            let subs = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+            v.text("count", "${s.events.len()} events", subs)
+            v.space()
+            btn(mut v, "refresh_sched", "Refresh", .Secondary, Msg.Refresh)
+            btn_md(mut v, "schedule_new", "New Event", .Primary, Msg.NewEvent)
+        })
+        if s.events.len() == 0u64 {
+            let st = v.style(card_style(t))
+            v.col("empty", ui.Box { style: st, gap: 6.0 }, |mut v| {
+                subtext(mut v, t, "none", "No scheduled events yet. Click New Event to create one.")
+                v.row("act", ui.Box { h: .Hug }, |mut v| {
+                    btn_md(mut v, "new_empty", "New Event", .Primary, Msg.NewEvent)
+                })
+            })
+        } else {
+            v.col("list", ui.Box { gap: 4.0, h: .Hug }, |mut v| {
+                v.row("hdr", ui.Box { h: .Hug, gap: 8.0, align: .Center, style: v.style(tab_row_style(t)) }, |mut v| {
+                    let ths = th_style(mut v, t)
+                    v.text_box("c_on", "On", .Fixed { pt: 46.0 }, .Hug, ths)
+                    v.text_box("c_title", "Event", .Fill, .Hug, ths)
+                    v.text_box("c_time", "Timing", .Fixed { pt: 185.0 }, .Hug, ths)
+                    v.text_box("c_cat", "Category", .Fixed { pt: 110.0 }, .Hug, ths)
+                    v.text_box("c_plug", "Plugin", .Fixed { pt: 90.0 }, .Hug, ths)
+                    v.text_box("c_act", "Actions", .Fixed { pt: 345.0 }, .Hug, ths)
+                })
+                for i in 0..s.events.len() {
+                    if s.events.get_view(i) is .Some(ev) {
+                        v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
+                            v.col("on", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug }, |mut v| {
+                                ui.kit.switch_compact(mut v, "en", "", ev.enabled, .ToggleEvent { id: ev.id.clone() }, .Dark)
+                            })
+                            v.col("titlec", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                                v.text_box("t", ev.title, .Fill, .Hug, body_style(mut v, t))
+                                if !ev.enabled {
+                                    let ds = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.subtle) })
+                                    v.text("dis", "disabled", ds)
+                                }
+                            })
+                            v.col("timec", ui.Box { w: .Fixed { pt: 185.0 }, h: .Hug, gap: 2.0 }, |mut v| {
+                                let ts = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text) })
+                                v.text_box("t", timing_summary(ev.timing), .Fill, .Hug, ts)
+                                mono_text(mut v, t, "tz", if ev.timezone.len() > 0u64 { ev.timezone } else { "UTC" }, .Fill)
+                            })
+                            v.text_box("cat", category_title_of(s.categories, ev.category), .Fixed { pt: 110.0 }, .Hug, body_style(mut v, t))
+                            v.text_box("plug", plugin_title_of(s.plugins, ev.plugin), .Fixed { pt: 90.0 }, .Hug, body_style(mut v, t))
+                            v.row("acts", ui.Box { w: .Fixed { pt: 345.0 }, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
+                                btn(mut v, "run", "Run", .Primary, Msg.RunEvent { id: ev.id.clone() })
+                                btn(mut v, "edit", "Edit", .Secondary, Msg.EditEvent { id: ev.id.clone() })
+                                btn(mut v, "hist", "History", .Ghost, Msg.EventHistory { id: ev.id.clone(), title: ev.title.clone() })
+                                btn(mut v, "stats", "Stats", .Ghost, Msg.EventStats { id: ev.id.clone() })
+                                let del_label = if s.pending_delete_event == ev.id { "Confirm?" } else { "Delete" }
+                                btn(mut v, "del", del_label, .Danger, Msg.DeleteEvent { id: ev.id.clone() })
+                            })
+                        })
+                    }
+                }
+            })
+        }
+    })
+}
+
+// ---- event editor ----
+
+fn field_style_for(t: ui.Theme) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(9.0, 6.0)
+        radius: 6.0
+        bg: .Some(t.bg)
+        border_w: 1.0
+        border: .Some(t.border)
+        color: .Some(t.text)
+    }
+}
+
+fn draw_editor_ui(s: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let e = s.editor
+    v.col("editor", ui.Box { gap: 14.0, h: .Hug }, |mut v| {
+        v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            heading(mut v, t, "title", if e.id.len() == 0u64 { "New Event" } else { "Edit Event" })
+            if e.id.len() > 0u64 {
+                mono_text(mut v, t, "eid", e.id, .Hug)
+            }
+            v.space()
+            btn_md(mut v, "ed_save_top", "Save", .Primary, Msg.EditorSave)
+            btn_md(mut v, "ed_run_top", "Run Now", .Secondary, Msg.EditorRunNow)
+            btn_md(mut v, "ed_cancel_top", "Cancel", .Ghost, Msg.EditorCancel)
+        })
+        if e.error.len() > 0u64 {
+            ui.kit.callout(mut v, "ed_error", .Danger, "Event could not be saved", e.error, .Dark)
+        }
+        let form_key = "ed_form_${e.gen}"
+        v.col(form_key, ui.Box { gap: 14.0, h: .Hug }, |mut v| {
+            // Basics
+            v.col("basics", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
+                let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+                v.text("h", "Basics", hs)
+                lfield(mut v, t, "f_title", "Title", e.title, |move txt| .EditorTitle(move txt))
+                v.row("row1", ui.Box { h: .Hug, gap: 12.0 }, |mut v| {
+                    v.col("catcol", ui.Box { w: .Fixed { pt: 250.0 }, h: .Hug, gap: 4.0 }, |mut v| {
+                        mini_label(mut v, t, "Category")
+                        if s.categories.len() == 0u64 {
+                            subtext(mut v, t, "nocat", "No categories loaded")
+                        } else {
+                            let opts: Vec<str> = []
+                            for j in 0..s.categories.len() {
+                                if s.categories.get_view(j) is .Some(c) {
+                                    opts.push(if c.title.len() > 0 { c.title.clone() } else { c.id.clone() })
+                                }
+                            }
+                            let sel: Option<u64> = find_category_index(s.categories, e.category)
+                            ui.kit.select(mut v, "ed_cat_sel", "Select category", opts.view_of(), sel, e.category_menu_open, .Dark, .ToggleEditorCategoryMenu, |ix| .PickEditorCategory(ix))
+                        }
+                    })
+                    v.col("plugcol", ui.Box { w: .Fixed { pt: 220.0 }, h: .Hug, gap: 4.0 }, |mut v| {
+                        mini_label(mut v, t, "Plugin")
+                        if s.plugins.len() == 0u64 {
+                            subtext(mut v, t, "noplug", "No plugins loaded")
+                        } else {
+                            let opts: Vec<str> = []
+                            for j in 0..s.plugins.len() {
+                                if s.plugins.get_view(j) is .Some(p) {
+                                    opts.push(if p.title.len() > 0 { p.title.clone() } else { p.id.clone() })
+                                }
+                            }
+                            let sel: Option<u64> = find_plugin_index(s.plugins, e.plugin)
+                            ui.kit.select(mut v, "ed_plug_sel", "Select plugin", opts.view_of(), sel, e.plugin_menu_open, .Dark, .ToggleEditorPluginMenu, |ix| .PickEditorPlugin(ix))
+                        }
+                    })
+                    v.col("tzcol", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                        lfield(mut v, t, "f_tz", "Timezone (IANA)", e.timezone, |move txt| .EditorTimezone(move txt))
+                    })
+                })
+                v.row("switches", ui.Box { h: .Hug, gap: 24.0, align: .Center }, |mut v| {
+                    ui.kit.switch(mut v, "ed_enabled", "Enabled", e.enabled, .EditorToggleEnabled, .Dark)
+                    ui.kit.switch(mut v, "ed_scheduled", "Scheduled (not on-demand)", e.scheduled, .EditorToggleScheduled, .Dark)
+                })
+            })
+            // Timing
+            v.col("timing", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
+                let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+                v.text("h", "Timing", hs)
+                if e.scheduled {
+                    subtext(mut v, t, "hint", "All dimensions are ANDed. Leave empty or use * for any. Lists accept commas and ranges, e.g. 1-5 or 0,30.")
+                    let cols: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+                    v.grid("tgrid", ui.Box { gap: 10.0 }, cols, |mut v| {
+                        lfield(mut v, t, "t_min", "Minutes (0-59)", e.minutes_text, |move txt| .EditorTiming { field: .Minutes, text: move txt })
+                        lfield(mut v, t, "t_hour", "Hours (0-23)", e.hours_text, |move txt| .EditorTiming { field: .Hours, text: move txt })
+                        lfield(mut v, t, "t_day", "Days (1-31)", e.days_text, |move txt| .EditorTiming { field: .Days, text: move txt })
+                        lfield(mut v, t, "t_wkday", "Weekdays (0-6, Sun=0)", e.weekdays_text, |move txt| .EditorTiming { field: .Weekdays, text: move txt })
+                        lfield(mut v, t, "t_mon", "Months (1-12)", e.months_text, |move txt| .EditorTiming { field: .Months, text: move txt })
+                        lfield(mut v, t, "t_year", "Years", e.years_text, |move txt| .EditorTiming { field: .Years, text: move txt })
+                    })
+                    v.row("cron", ui.Box { h: .Hug, gap: 8.0, align: .End }, |mut v| {
+                        v.col("croncol", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                            lfield(mut v, t, "t_cron", "Crontab import (minute hour day month weekday)", e.crontab_text, |move txt| .EditorCrontab(move txt))
+                        })
+                        v.col("cronbtn", ui.Box { h: .Hug }, |mut v| {
+                            btn(mut v, "apply_cron", "Apply Crontab", .Secondary, Msg.ApplyCrontab)
+                        })
+                    })
+                } else {
+                    subtext(mut v, t, "on_demand", "On demand only — no schedule. Toggle Scheduled above to add a schedule.")
+                }
+            })
+            // Plugin params
+            v.col("params", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
+                let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+                v.text("h", "Plugin Parameters (${e.plugin})", hs)
+                if e.plugin == "shell" {
+                    mini_label(mut v, t, "Script (one line per input row)")
+                    for i in 0..e.script_lines.len() {
+                        if e.script_lines.get_view(i) is .Some(ln) {
+                            v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                                let ns = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(t.subtle) })
+                                v.text_box("num", "${i + 1u64}", .Fixed { pt: 24.0 }, .Hug, ns)
+                                let fs = v.style(field_style_for(t))
+                                v.field("line", "Script line", ln, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: fs }, |move txt| .EditorScriptLine { index: i, text: move txt })
+                                btn_disabled(mut v, "rmline", "Remove", .Ghost, e.script_lines.len() <= 1u64, .ScriptLineRemove { index: i })
+                            })
+                        }
+                    }
+                    v.row("scriptbtn", ui.Box { h: .Hug }, |mut v| {
+                        btn(mut v, "addline", "Add Line", .Secondary, Msg.ScriptLineAdd)
+                    })
+                }
+                if e.params.len() > 0u64 {
+                    for i in 0..e.params.len() {
+                        if e.params.get_view(i) is .Some(p) {
+                            v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .End }, |mut v| {
+                                if p.extra {
+                                    v.col("kcol", ui.Box { w: .Fixed { pt: 170.0 }, h: .Hug }, |mut v| {
+                                        lfield(mut v, t, "pkey", "Key", p.id, |move txt| .EditorParamKey { index: i, text: move txt })
+                                    })
+                                } else {
+                                    v.col("lcol", ui.Box { w: .Fixed { pt: 170.0 }, h: .Hug, gap: 4.0 }, |mut v| {
+                                        mini_label(mut v, t, if p.label.len() > 0 { p.label } else { p.id })
+                                        mono_text(mut v, t, "pid", p.id, .Hug)
+                                    })
+                                }
+                                if p.kind == "checkbox" {
+                                    v.col("vcol", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                                        mini_label(mut v, t, "Value")
+                                        ui.kit.switch(mut v, "pcheck", if p.value == "true" || p.value == "1" { "Checked" } else { "Unchecked" }, p.value == "true" || p.value == "1", .EditorParamToggle { index: i }, .Dark)
+                                    })
+                                } else {
+                                    v.col("vcol", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                                        lfield(mut v, t, "pval", "Value", p.value, |move txt| .EditorParamValue { index: i, text: move txt })
+                                    })
+                                }
+                                v.col("rmcol", ui.Box { h: .Hug }, |mut v| {
+                                    btn(mut v, "prm", "Remove", .Ghost, .EditorParamRemove { index: i })
+                                })
+                            })
+                        }
+                    }
+                }
+                if e.plugin != "shell" && e.params.len() == 0u64 {
+                    subtext(mut v, t, "noparams", "This plugin exposes no parameters. Use Add Parameter to pass custom key/value fields.")
+                }
+                v.row("parambtn", ui.Box { h: .Hug }, |mut v| {
+                    btn(mut v, "addparam", "Add Parameter", .Secondary, Msg.EditorParamAdd)
+                })
+            })
+            // Execution
+            v.col("exec", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
+                let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+                v.text("h", "Execution & Limits", hs)
+                let cols: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+                v.grid("egrid", ui.Box { gap: 10.0 }, cols, |mut v| {
+                    lfield(mut v, t, "n_maxc", "Max children", e.max_children, |move txt| .EditorNum { field: .MaxChildren, text: move txt })
+                    lfield(mut v, t, "n_timeout", "Timeout (s, 0 = none)", e.timeout, |move txt| .EditorNum { field: .Timeout, text: move txt })
+                    lfield(mut v, t, "n_retries", "Retries", e.retries, |move txt| .EditorNum { field: .Retries, text: move txt })
+                    lfield(mut v, t, "n_rdelay", "Retry delay (s)", e.retry_delay, |move txt| .EditorNum { field: .RetryDelay, text: move txt })
+                    lfield(mut v, t, "n_qmax", "Queue max (0 = unlimited)", e.queue_max, |move txt| .EditorNum { field: .QueueMax, text: move txt })
+                    lfield(mut v, t, "n_cpu", "CPU limit (%)", e.cpu_limit, |move txt| .EditorNum { field: .CpuLimit, text: move txt })
+                    lfield(mut v, t, "n_cpus", "CPU sustain (s)", e.cpu_sustain, |move txt| .EditorNum { field: .CpuSustain, text: move txt })
+                    lfield(mut v, t, "n_mem", "Memory limit (bytes)", e.memory_limit, |move txt| .EditorNum { field: .MemoryLimit, text: move txt })
+                    lfield(mut v, t, "n_mems", "Memory sustain (s)", e.memory_sustain, |move txt| .EditorNum { field: .MemorySustain, text: move txt })
+                    lfield(mut v, t, "n_logmax", "Log max size (bytes)", e.log_max_size, |move txt| .EditorNum { field: .LogMaxSize, text: move txt })
+                })
+                v.row("flags", ui.Box { h: .Hug, gap: 24.0, align: .Center }, |mut v| {
+                    ui.kit.switch(mut v, "f_queue", "Queue when busy", e.queue, .EditorToggleFlag { flag: .Queue }, .Dark)
+                    ui.kit.switch(mut v, "f_catch", "Catch up missed runs", e.catch_up, .EditorToggleFlag { flag: .CatchUp }, .Dark)
+                    ui.kit.switch(mut v, "f_detach", "Detached", e.detached, .EditorToggleFlag { flag: .Detached }, .Dark)
+                })
+            })
+            // Chaining & notifications
+            v.col("chain", ui.Box { style: v.style(card_style(t)), gap: 10.0 }, |mut v| {
+                let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+                v.text("h", "Chaining, Notifications & Notes", hs)
+                let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+                v.grid("cgrid", ui.Box { gap: 10.0 }, cols, |mut v| {
+                    lfield(mut v, t, "c_chain", "Chain on success (event ID)", e.chain, |move txt| .EditorText { field: .Chain, text: move txt })
+                    lfield(mut v, t, "c_chainerr", "Chain on failure (event ID)", e.chain_error, |move txt| .EditorText { field: .ChainError, text: move txt })
+                    lfield(mut v, t, "c_hook", "Web hook URL", e.web_hook, |move txt| .EditorText { field: .WebHook, text: move txt })
+                    lfield(mut v, t, "c_notify_ok", "Notify success (emails)", e.notify_success, |move txt| .EditorText { field: .NotifySuccess, text: move txt })
+                    lfield(mut v, t, "c_notify_fail", "Notify fail (emails)", e.notify_fail, |move txt| .EditorText { field: .NotifyFail, text: move txt })
+                })
+                lfield(mut v, t, "c_notes", "Notes", e.notes, |move txt| .EditorText { field: .Notes, text: move txt })
+                ui.kit.switch(mut v, "f_chain_disabled", "Disable chaining", e.chain_disabled, .EditorToggleFlag { flag: .ChainDisabled }, .Dark)
+            })
+            v.row("bottom", ui.Box { h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                btn_md(mut v, "ed_save_bottom", "Save", .Primary, Msg.EditorSave)
+                btn_md(mut v, "ed_run_bottom", "Run Now", .Secondary, Msg.EditorRunNow)
+                btn_md(mut v, "ed_cancel_bottom", "Cancel", .Ghost, Msg.EditorCancel)
+            })
+        })
+    })
+}
+
+// ---- event stats ----
+
+fn stat_mini(mut v: ui.View<Msg>, t: ui.Theme, key: str, label: str, value: str) {
+    v.col(key, ui.Box { style: v.style(card_style(t)), gap: 4.0 }, |mut v| {
+        let ls = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(t.muted) })
+        v.text("l", label, ls)
+        let vs = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+        v.text_box("v", value, .Fill, .Hug, vs)
+    })
+}
+
+fn draw_event_stats_ui(s: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let st = s.stats
+    v.col("stats", ui.Box { gap: 14.0, h: .Hug }, |mut v| {
+        v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            btn(mut v, "back_stats", "← Back", .Secondary, Msg.CloseStats)
+            heading(mut v, t, "title", if st.event_title.len() > 0u64 { "Stats: ${st.event_title}" } else { "Event Stats" })
+            v.space()
+            btn(mut v, "refresh_stats", "Refresh", .Secondary, Msg.Refresh)
+        })
+        let cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+        v.grid("statgrid", ui.Box { gap: 12.0 }, cols, |mut v| {
+            stat_mini(mut v, t, "st_total", "Total runs", "${st.total}")
+            stat_mini(mut v, t, "st_ok", "Successes", "${st.success}")
+            stat_mini(mut v, t, "st_fail", "Failures", "${st.fail}")
+            stat_mini(mut v, t, "st_rate", "Success rate", "${fmt_f64(st.success_rate, 1)}%")
+            stat_mini(mut v, t, "st_el", "Avg elapsed", fmt_secs(st.avg_elapsed))
+            stat_mini(mut v, t, "st_cpu", "Avg CPU", "${fmt_f64(st.avg_cpu, 1)}%")
+            stat_mini(mut v, t, "st_mem", "Avg mem", "${fmt_bytes(st.avg_mem.to_u64())}")
+            stat_mini(mut v, t, "st_log", "Avg log size", "${fmt_bytes(st.avg_log_size.to_u64())}")
+        })
+        v.col("last", ui.Box { style: v.style(card_style(t)), gap: 4.0 }, |mut v| {
+            let hs = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.muted) })
+            v.text("l", "Last result: ${st.last_result}  ·  Last run: ${fmt_ts(st.last_run)}", hs)
+        })
+        v.col("hist", ui.Box { style: v.style(card_style(t)), gap: 8.0 }, |mut v| {
+            let hs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+            v.text("h", "Recent runs (${st.history.len()})", hs)
+            if st.history.len() == 0u64 {
+                subtext(mut v, t, "none", "No history recorded for this event yet.")
+            } else {
+                v.row("hdr", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    let ths = th_style(mut v, t)
+                    v.text_box("c_id", "Job ID", .Fixed { pt: 120.0 }, .Hug, ths)
+                    v.text_box("c_res", "Result", .Fixed { pt: 130.0 }, .Hug, ths)
+                    v.text_box("c_desc", "Description", .Fill, .Hug, ths)
+                    v.text_box("c_el", "Elapsed", .Fixed { pt: 80.0 }, .Hug, ths)
+                    v.text_box("c_start", "Started", .Fixed { pt: 185.0 }, .Hug, ths)
+                    v.text_box("c_open", "Open", .Fixed { pt: 70.0 }, .Hug, ths)
+                })
+                for i in 0..st.history.len() {
+                    if st.history.get_view(i) is .Some(j) {
+                        v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, style: v.style(row_style(t)) }, |mut v| {
+                            v.on_click(.OpenJob { id: j.id.clone() })
+                            mono_text(mut v, t, "jid", short_id(j.id), .Fixed { pt: 120.0 })
+                            let c = if j.code == 0i64 { col_ok() } else { col_danger() }
+                            let rs = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c) })
+                            v.text_box("res", if j.aborted { "aborted" } else if j.code == 0i64 { "success" } else { "failed (${j.code})" }, .Fixed { pt: 130.0 }, .Hug, rs)
+                            v.text_box("desc", j.description, .Fill, .Hug, body_style(mut v, t))
+                            mono_text(mut v, t, "el", fmt_secs(j.elapsed), .Fixed { pt: 80.0 })
+                            mono_text(mut v, t, "st", fmt_ts(j.time_start), .Fixed { pt: 185.0 })
+                            v.col("open", ui.Box { w: .Fixed { pt: 70.0 }, h: .Hug }, |mut v| {
+                                btn(mut v, "openbtn", "Open", .Secondary, Msg.OpenJob { id: j.id.clone() })
+                            })
+                        })
+                    }
+                }
+            }
+        })
+    })
+}
+

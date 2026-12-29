@@ -1,0 +1,1328 @@
+/// Data model, JSON parsing/formatting, timing helpers, and loopback API client.
+namespace skcheduler.desktop
+
+pub const DEFAULT_API: str = "http://127.0.0.1:3012"
+pub const API_PREFIX: str = "/api/app/"
+
+pub struct Config {
+    pub api_base: str = DEFAULT_API
+    pub api_key: str = ""
+    pub data_dir: str = ""
+}
+
+@derive(Copy, Eq) pub enum Screen {
+    Dashboard
+    Schedule
+    Jobs
+    Categories
+    Plugins
+    Activity
+    ApiKeys
+    Settings
+    EventEditor
+    EventStats
+}
+
+@derive(Copy, Eq) pub enum JobsTab { Active, Completed, Queue }
+
+// ---- JSON build helpers ----
+
+fn json_escape(s: str) -> str {
+    let out = std.text.with_capacity(s.len() + 8)
+    for c in s.chars() {
+        if c == 34u32 {
+            out.push("\\\"")
+        } else if c == 92u32 {
+            out.push("\\\\")
+        } else if c == 10u32 {
+            out.push("\\n")
+        } else if c == 13u32 {
+            out.push("\\r")
+        } else if c == 9u32 {
+            out.push("\\t")
+        } else if c < 32u32 {
+            let hex = "0123456789abcdef"
+            out.push("\\u00")
+            out.push_scalar(hex.byte(((c >> 4u32) & 15u32).to_u64()).to_u32())
+            out.push_scalar(hex.byte((c & 15u32).to_u64()).to_u32())
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+fn json_q(s: str) -> str {
+    let out = "\""
+    out.push(json_escape(s))
+    out.push("\"")
+    out
+}
+
+fn json_bool(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+fn json_join(parts: Vec<str>) -> str {
+    let out = "{"
+    let first = true
+    for p in parts {
+        if !first { out.push(",") }
+        first = false
+        out.push(p)
+    }
+    out.push("}")
+    out
+}
+
+fn kv_raw(key: str, raw: str) -> str {
+    "${json_q(key)}:$raw"
+}
+
+fn kv_str(key: str, value: str) -> str {
+    "${json_q(key)}:${json_q(value)}"
+}
+
+fn kv_u64(key: str, value: u64) -> str {
+    "${json_q(key)}:$value"
+}
+
+fn kv_bool(key: str, value: bool) -> str {
+    "${json_q(key)}:${json_bool(value)}"
+}
+
+// ---- JSON Cursor helpers ----
+
+fn j_str(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let .Some(v) = c.get_field(key)? else { return "" }
+    scalar_str(v)?
+}
+
+fn scalar_str(v: std.json.Cursor) -> str fails { std.json.Bad } {
+    match v.kind()? {
+        .Str => v.as_str()?,
+        .Number => {
+            let f = v.as_f64()?
+            let out = ""
+            std.text.push_f64_shortest(mut out, f)
+            out
+        },
+        .Bool => if v.as_bool()? { "true" } else { "false" },
+        .Null => "",
+        _ => "",
+    }
+}
+
+fn j_bool(c: std.json.Cursor, key: str, fallback: bool) -> bool fails { std.json.Bad } {
+    let .Some(v) = c.get_field(key)? else { return fallback }
+    match v.kind()? {
+        .Bool => v.as_bool()?,
+        .Number => v.as_f64()? != 0.0,
+        .Str => {
+            let s = v.as_str()?
+            s == "true" || s == "1" || s == "yes" || s == "on"
+        },
+        _ => fallback,
+    }
+}
+
+fn j_u64(c: std.json.Cursor, key: str, fallback: u64) -> u64 fails { std.json.Bad } {
+    let .Some(v) = c.get_field(key)? else { return fallback }
+    match v.kind()? {
+        .Number => {
+            let f = v.as_f64()?
+            if std.f64.is_finite(f) && f >= 0.0 && f < 1.0e18 { f.to_u64() } else { fallback }
+        },
+        .Bool => if v.as_bool()? { 1u64 } else { 0u64 },
+        .Str => {
+            let s = v.as_str()?
+            u64_or(s, fallback)
+        },
+        _ => fallback,
+    }
+}
+
+fn j_i64(c: std.json.Cursor, key: str, fallback: i64) -> i64 fails { std.json.Bad } {
+    let .Some(v) = c.get_field(key)? else { return fallback }
+    match v.kind()? {
+        .Number => {
+            let f = v.as_f64()?
+            if std.f64.is_finite(f) { f.to_i64() } else { fallback }
+        },
+        .Bool => if v.as_bool()? { 1i64 } else { 0i64 },
+        .Str => {
+            let s = v.as_str()?
+            i64_or(s, fallback)
+        },
+        _ => fallback,
+    }
+}
+
+fn j_f64(c: std.json.Cursor, key: str, fallback: f64) -> f64 fails { std.json.Bad } {
+    let .Some(v) = c.get_field(key)? else { return fallback }
+    match v.kind()? {
+        .Number => v.as_f64()?,
+        .Bool => if v.as_bool()? { 1.0 } else { 0.0 },
+        .Str => {
+            let s = v.as_str()?
+            let t = s.trim()
+            if t.len() == 0 { return fallback }
+            let r: f64 = match try std.num.parse_f64(t) {
+                .Ok(x) => x,
+                .Err(_) => return fallback,
+            }
+            if std.f64.is_finite(r) { r } else { fallback }
+        },
+        _ => fallback,
+    }
+}
+
+fn j_u64_vec(c: std.json.Cursor, key: str) -> Vec<u64> fails { std.json.Bad } {
+    let out: Vec<u64> = []
+    let .Some(v) = c.get_field(key)? else { return out }
+    if !(v.kind()? is .Array) { return out }
+    let cur = v
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        match elem.kind()? {
+            .Number => {
+                let f = elem.as_f64()?
+                if std.f64.is_finite(f) && f >= 0.0 { out.push(f.to_u64()) }
+            },
+            .Str => {
+                let s = elem.as_str()?
+                if parse_u64_opt(s) is .Some(n) { out.push(n) }
+            },
+            _ => (),
+        }
+    }
+    out
+}
+
+fn j_scalar_pairs(c: std.json.Cursor, key: str) -> Vec<ParamKV> fails { std.json.Bad } {
+    let out: Vec<ParamKV> = []
+    let .Some(v) = c.get_field(key)? else { return out }
+    if !(v.kind()? is .Object) { return out }
+    let cur = v
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        let k = f.key_str()?
+        let val = scalar_str(f.value)?
+        out.push(ParamKV { key: k, value: val })
+    }
+    out
+}
+
+fn rows_cursor(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let .Some(rows) = c.get_field(key)? else { return .None }
+    if rows.kind()? is .Array { .Some(rows) } else { .None }
+}
+
+// ---- Small conversion helpers ----
+
+fn parse_u64_opt(text: str) -> Option<u64> {
+    let t = text.trim()
+    if t.len() == 0 { return .None }
+    try {
+        .Some(std.text.parse_u64(t)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+fn parse_i64_opt(text: str) -> Option<i64> {
+    let t = text.trim()
+    if t.len() == 0 { return .None }
+    try {
+        .Some(std.text.parse_i64(t)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+pub fn u64_or(text: str, fallback: u64) -> u64 {
+    match parse_u64_opt(text) {
+        .Some(n) => n,
+        .None => fallback,
+    }
+}
+
+pub fn i64_or(text: str, fallback: i64) -> i64 {
+    match parse_i64_opt(text) {
+        .Some(n) => n,
+        .None => fallback,
+    }
+}
+
+pub fn fmt_f64(x: f64, decimals: u64) -> str {
+    if !std.f64.is_finite(x) { return "0" }
+    std.text.fmt_f64_fixed(x, decimals)
+}
+
+pub fn fmt_secs(x: f64) -> str {
+    if !std.f64.is_finite(x) || x < 0.0 { return "0.00s" }
+    if x < 60.0 { return "${fmt_f64(x, 2)}s" }
+    let total = x.to_u64()
+    let m = total / 60u64
+    let s = total % 60u64
+    if m < 60u64 { return "${m}m ${s}s" }
+    let h = m / 60u64
+    let mm = m % 60u64
+    "${h}h ${mm}m ${s}s"
+}
+
+pub fn fmt_bytes(n: u64) -> str {
+    if n < 1024u64 { return "${n} B" }
+    let kb = n.to_f64() / 1024.0
+    if kb < 1024.0 { return "${fmt_f64(kb, 1)} KiB" }
+    let mb = kb / 1024.0
+    if mb < 1024.0 { return "${fmt_f64(mb, 1)} MiB" }
+    "${fmt_f64(mb / 1024.0, 2)} GiB"
+}
+
+pub fn fmt_ts(secs: f64) -> str {
+    if !std.f64.is_finite(secs) || secs <= 0.0 { return "—" }
+    let ns_f = secs * 1_000_000_000.0
+    if ns_f > 9.0e18 { return "—" }
+    if ns_f < -9.0e18 { return "—" }
+    let ts = std.time.Timestamp { ns: ns_f.to_i64() }
+    let dt = std.time.utc(ts)
+    "${std.time.format_civil(dt, "%Y-%m-%d %H:%M:%S")} UTC"
+}
+
+pub fn parse_list_text(text: str, min: u64, max: u64, weekday: bool) -> Option<Vec<u64>> {
+    let t = text.trim()
+    if t.len() == 0 || t == "*" { return .Some([]) }
+    let out: Vec<u64> = []
+    for raw in t.split(",") {
+        let tok = raw.trim()
+        if tok.len() == 0 { return .None }
+        let slash = tok.find("/") ?? tok.len()
+        let base = tok[0..slash].trim()
+        let step: u64 = if slash < tok.len() {
+            let st = tok[slash + 1u64..].trim()
+            let n = match parse_u64_opt(st) {
+                .Some(x) => x,
+                .None => return .None,
+            }
+            if n == 0u64 { return .None }
+            n
+        } else { 1u64 }
+        let dash = base.find("-") ?? base.len()
+        let lo: u64 = 0u64
+        let hi: u64 = 0u64
+        if base == "*" {
+            lo = min
+            hi = max
+        } else if dash < base.len() {
+            let a = base[0..dash].trim()
+            let b = base[dash + 1u64..].trim()
+            lo = match parse_u64_opt(a) { .Some(x) => x, .None => return .None }
+            hi = match parse_u64_opt(b) { .Some(x) => x, .None => return .None }
+        } else {
+            lo = match parse_u64_opt(base) { .Some(x) => x, .None => return .None }
+            hi = lo
+        }
+        if lo > hi || lo < min || hi > max { return .None }
+        let v = lo
+        while v <= hi {
+            let norm = if weekday && v == 7u64 { 0u64 } else { v }
+            if norm < min || norm > max { return .None }
+            if !out.contains(norm) { out.push(norm) }
+            if step > hi - v { break }
+            v += step
+        }
+    }
+    out.sort()
+    .Some(out)
+}
+
+fn split_ws(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    for c in text.chars() {
+        if c == 32u32 || c == 9u32 || c == 10u32 || c == 13u32 {
+            if cur.len() > 0 {
+                out.push(cur.clone())
+                cur = ""
+            }
+        } else {
+            std.text.push_scalar(mut cur, c)
+        }
+    }
+    if cur.len() > 0 { out.push(cur) }
+    out
+}
+
+/// Parses a 5-field crontab (minute hour day month weekday) into timing dimensions.
+pub fn parse_crontab(text: str) -> Option<CronTiming> {
+    let parts = split_ws(text)
+    if parts.len() != 5u64 { return .None }
+    let minutes = parse_list_text(parts[0u64], 0u64, 59u64, false)?
+    let hours = parse_list_text(parts[1u64], 0u64, 23u64, false)?
+    let days = parse_list_text(parts[2u64], 1u64, 31u64, false)?
+    let months = parse_list_text(parts[3u64], 1u64, 12u64, false)?
+    let weekdays = parse_list_text(parts[4u64], 0u64, 7u64, true)?
+    .Some(CronTiming { minutes, hours, days, months, weekdays })
+}
+
+pub fn list_to_text(v: Vec<u64>) -> str {
+    if v.len() == 0 { return "" }
+    let out = ""
+    let first = true
+    for n in v {
+        if !first { out.push(",") }
+        first = false
+        out.push("$n")
+    }
+    out
+}
+
+fn nums_json(v: Vec<u64>) -> str {
+    let out = "["
+    let first = true
+    for n in v {
+        if !first { out.push(",") }
+        first = false
+        out.push("$n")
+    }
+    out.push("]")
+    out
+}
+
+// ---- Model types ----
+
+pub struct ParamKV { pub key: str, pub value: str }
+
+pub struct CronTiming {
+    pub minutes: Vec<u64>
+    pub hours: Vec<u64>
+    pub days: Vec<u64>
+    pub months: Vec<u64>
+    pub weekdays: Vec<u64>
+}
+
+pub struct Timing {
+    pub present: bool = false
+    pub years: Vec<u64> = []
+    pub months: Vec<u64> = []
+    pub days: Vec<u64> = []
+    pub weekdays: Vec<u64> = []
+    pub hours: Vec<u64> = []
+    pub minutes: Vec<u64> = []
+}
+
+fn parse_timing(c: std.json.Cursor, key: str) -> Timing fails { std.json.Bad } {
+    let .Some(t) = c.get_field(key)? else { return Timing {} }
+    if t.kind()? is .Null { return Timing {} }
+    if !(t.kind()? is .Object) { return Timing {} }
+    Timing {
+        present: true
+        years: j_u64_vec(t, "years")?
+        months: j_u64_vec(t, "months")?
+        days: j_u64_vec(t, "days")?
+        weekdays: j_u64_vec(t, "weekdays")?
+        hours: j_u64_vec(t, "hours")?
+        minutes: j_u64_vec(t, "minutes")?
+    }
+}
+
+pub fn timing_summary(t: Timing) -> str {
+    if !t.present { return "On demand" }
+    let parts: Vec<str> = []
+    if t.minutes.len() > 0 { parts.push("min ${list_to_text(t.minutes)}") }
+    if t.hours.len() > 0 { parts.push("hour ${list_to_text(t.hours)}") }
+    if t.days.len() > 0 { parts.push("day ${list_to_text(t.days)}") }
+    if t.weekdays.len() > 0 { parts.push("wkd ${list_to_text(t.weekdays)}") }
+    if t.months.len() > 0 { parts.push("mon ${list_to_text(t.months)}") }
+    if t.years.len() > 0 { parts.push("yr ${list_to_text(t.years)}") }
+    if parts.len() == 0 { return "Every minute" }
+    let out = ""
+    let first = true
+    for p in parts {
+        if !first { out.push(" · ") }
+        first = false
+        out.push(p)
+    }
+    out
+}
+
+pub struct EventRow {
+    pub id: str = ""
+    pub title: str = ""
+    pub enabled: bool = true
+    pub category: str = ""
+    pub plugin: str = ""
+    pub timezone: str = "UTC"
+    pub timing: Timing = Timing {}
+}
+
+pub struct ParamInfo {
+    pub id: str = ""
+    pub label: str = ""
+    pub kind: str = "text"
+    pub value: str = ""
+    pub menu: str = ""
+    pub size: u64 = 0u64
+}
+
+pub struct PluginRow {
+    pub id: str = ""
+    pub title: str = ""
+    pub enabled: bool = true
+    pub executable: str = ""
+    pub cwd: str = ""
+    pub uid: str = ""
+    pub notes: str = ""
+    pub params: Vec<ParamInfo> = []
+}
+
+pub struct CategoryRow {
+    pub id: str = ""
+    pub title: str = ""
+    pub enabled: bool = true
+    pub description: str = ""
+    pub max_concurrent: u64 = 0u64
+    pub color: str = ""
+    pub notify_success: str = ""
+    pub notify_fail: str = ""
+    pub web_hook: str = ""
+    pub cpu_limit: u64 = 0u64
+    pub cpu_sustain: u64 = 0u64
+    pub memory_limit: u64 = 0u64
+    pub memory_sustain: u64 = 0u64
+}
+
+pub struct JobRow {
+    pub id: str = ""
+    pub event: str = ""
+    pub event_title: str = ""
+    pub title: str = ""
+    pub status: str = ""
+    pub complete: bool = false
+    pub aborted: bool = false
+    pub code: i64 = 0i64
+    pub description: str = ""
+    pub progress: f64 = 0.0
+    pub elapsed: f64 = 0.0
+    pub cpu_current: f64 = 0.0
+    pub cpu_max: f64 = 0.0
+    pub mem_current: f64 = 0.0
+    pub mem_max: f64 = 0.0
+    pub log_file_size: u64 = 0u64
+    pub time_start: f64 = 0.0
+    pub time_end: f64 = 0.0
+    pub source: str = ""
+    pub plugin_title: str = ""
+    pub category_title: str = ""
+    pub perf: str = ""
+    pub attempts: u64 = 0u64
+    pub retries_left: u64 = 0u64
+    pub pid: u64 = 0u64
+}
+
+pub fn job_title(j: JobRow) -> str {
+    if j.event_title.len() > 0 { j.event_title.clone() }
+    else if j.title.len() > 0 { j.title.clone() }
+    else { j.id.clone() }
+}
+
+@derive(Copy)
+pub struct DashboardStats {
+    pub events: u64 = 0u64
+    pub categories: u64 = 0u64
+    pub plugins: u64 = 0u64
+    pub jobs_completed_today: u64 = 0u64
+    pub jobs_failed_today: u64 = 0u64
+    pub active_jobs: u64 = 0u64
+    pub queued_jobs: u64 = 0u64
+    pub success_rate: f64 = 0.0
+}
+
+pub struct DashboardData {
+    pub stats: DashboardStats = DashboardStats {}
+    pub active: Vec<JobRow> = []
+    pub upcoming: Vec<UpcomingRow> = []
+    pub queued: Vec<JobRow> = []
+}
+
+pub struct UpcomingRow {
+    pub id: str = ""
+    pub title: str = ""
+    pub category: str = ""
+    pub category_title: str = ""
+    pub plugin: str = ""
+    pub plugin_title: str = ""
+    pub time: f64 = 0.0
+    pub scheduled_time: f64 = 0.0
+    pub countdown: f64 = 0.0
+}
+
+pub struct ActivityRow {
+    pub id: str = ""
+    pub time: f64 = 0.0
+    pub kind: str = ""
+    pub description: str = ""
+    pub username: str = ""
+    pub ip: str = ""
+    pub details: str = ""
+}
+
+pub struct ApiKeyRow {
+    pub key: str = ""
+    pub title: str = ""
+    pub description: str = ""
+    pub enabled: bool = true
+    pub admin: bool = false
+    pub create_events: bool = false
+    pub edit_events: bool = false
+    pub delete_events: bool = false
+    pub run_events: bool = false
+    pub abort_events: bool = false
+    pub state_update: bool = false
+    pub job_read_only: bool = false
+    pub created: f64 = 0.0
+}
+
+pub struct SettingsData {
+    pub smtp_hostname: str = ""
+    pub smtp_port: u64 = 0u64
+    pub smtp_user: str = ""
+    pub smtp_pass_set: bool = false
+    pub smtp_tls: bool = true
+    pub email_from: str = ""
+    pub base_app_url: str = ""
+    pub universal_web_hook: str = ""
+    pub max_jobs: u64 = 0u64
+    pub list_row_max: u64 = 0u64
+    pub job_data_expire_days: u64 = 0u64
+    pub default_timeout: u64 = 0u64
+}
+
+pub struct EventStatsData {
+    pub event_title: str = ""
+    pub total: u64 = 0u64
+    pub success: u64 = 0u64
+    pub fail: u64 = 0u64
+    pub success_rate: f64 = 0.0
+    pub avg_elapsed: f64 = 0.0
+    pub avg_cpu: f64 = 0.0
+    pub avg_mem: f64 = 0.0
+    pub avg_log_size: f64 = 0.0
+    pub last_result: str = ""
+    pub last_run: f64 = 0.0
+    pub history: Vec<JobRow> = []
+}
+
+pub struct EventFull {
+    pub id: str = ""
+    pub title: str = ""
+    pub enabled: bool = true
+    pub category: str = "general"
+    pub plugin: str = "shell"
+    pub target: str = "local"
+    pub timezone: str = "UTC"
+    pub timing: Timing = Timing {}
+    pub params: Vec<ParamKV> = []
+    pub max_children: u64 = 1u64
+    pub timeout: u64 = 0u64
+    pub retries: u64 = 0u64
+    pub retry_delay: u64 = 0u64
+    pub queue: bool = false
+    pub queue_max: u64 = 0u64
+    pub catch_up: bool = false
+    pub detached: bool = false
+    pub chain: str = ""
+    pub chain_error: str = ""
+    pub chain_disabled: bool = false
+    pub cpu_limit: u64 = 0u64
+    pub cpu_sustain: u64 = 0u64
+    pub memory_limit: u64 = 0u64
+    pub memory_sustain: u64 = 0u64
+    pub log_max_size: u64 = 0u64
+    pub notify_success: str = ""
+    pub notify_fail: str = ""
+    pub web_hook: str = ""
+    pub notes: str = ""
+}
+
+// ---- Cursor -> model parsers ----
+
+fn parse_event_row(c: std.json.Cursor) -> EventRow fails { std.json.Bad } {
+    EventRow {
+        id: j_str(c, "id")?
+        title: j_str(c, "title")?
+        enabled: j_bool(c, "enabled", true)?
+        category: j_str(c, "category")?
+        plugin: j_str(c, "plugin")?
+        timezone: j_str(c, "timezone")?
+        timing: parse_timing(c, "timing")?
+    }
+}
+
+fn parse_event_full(c: std.json.Cursor) -> EventFull fails { std.json.Bad } {
+    EventFull {
+        id: j_str(c, "id")?
+        title: j_str(c, "title")?
+        enabled: j_bool(c, "enabled", true)?
+        category: j_str(c, "category")?
+        plugin: j_str(c, "plugin")?
+        target: j_str(c, "target")?
+        timezone: j_str(c, "timezone")?
+        timing: parse_timing(c, "timing")?
+        params: j_scalar_pairs(c, "params")?
+        max_children: j_u64(c, "max_children", 1u64)?
+        timeout: j_u64(c, "timeout", 0u64)?
+        retries: j_u64(c, "retries", 0u64)?
+        retry_delay: j_u64(c, "retry_delay", 0u64)?
+        queue: j_bool(c, "queue", false)?
+        queue_max: j_u64(c, "queue_max", 0u64)?
+        catch_up: j_bool(c, "catch_up", false)?
+        detached: j_bool(c, "detached", false)?
+        chain: j_str(c, "chain")?
+        chain_error: j_str(c, "chain_error")?
+        chain_disabled: j_bool(c, "chain_disabled", false)?
+        cpu_limit: j_u64(c, "cpu_limit", 0u64)?
+        cpu_sustain: j_u64(c, "cpu_sustain", 0u64)?
+        memory_limit: j_u64(c, "memory_limit", 0u64)?
+        memory_sustain: j_u64(c, "memory_sustain", 0u64)?
+        log_max_size: j_u64(c, "log_max_size", 0u64)?
+        notify_success: j_str(c, "notify_success")?
+        notify_fail: j_str(c, "notify_fail")?
+        web_hook: j_str(c, "web_hook")?
+        notes: j_str(c, "notes")?
+    }
+}
+
+fn parse_param_info(c: std.json.Cursor) -> ParamInfo fails { std.json.Bad } {
+    ParamInfo {
+        id: j_str(c, "id")?
+        label: j_str(c, "label")?
+        kind: j_str(c, "type")?
+        value: j_str(c, "value")?
+        menu: j_str(c, "menu")?
+        size: j_u64(c, "size", 0u64)?
+    }
+}
+
+fn parse_plugin_row(c: std.json.Cursor) -> PluginRow fails { std.json.Bad } {
+    let params: Vec<ParamInfo> = []
+    if (rows_cursor(c, "params")?) is .Some(pc) {
+        // unreachable placeholder (rows_cursor checks arrays; params is actually an array)
+        let _ = pc
+    }
+    let .Some(pv) = c.get_field("params")? else {
+        return PluginRow {
+            id: j_str(c, "id")?
+            title: j_str(c, "title")?
+            enabled: j_bool(c, "enabled", true)?
+            executable: j_str(c, "executable")?
+            cwd: j_str(c, "cwd")?
+            uid: j_str(c, "uid")?
+            notes: j_str(c, "notes")?
+            params: params
+        }
+    }
+    if pv.kind()? is .Array {
+        let cur = pv
+        loop {
+            let .Some(elem) = cur.next_elem()? else { break }
+            params.push(parse_param_info(elem)?)
+        }
+    }
+    PluginRow {
+        id: j_str(c, "id")?
+        title: j_str(c, "title")?
+        enabled: j_bool(c, "enabled", true)?
+        executable: j_str(c, "executable")?
+        cwd: j_str(c, "cwd")?
+        uid: j_str(c, "uid")?
+        notes: j_str(c, "notes")?
+        params: params
+    }
+}
+
+fn parse_category_row(c: std.json.Cursor) -> CategoryRow fails { std.json.Bad } {
+    CategoryRow {
+        id: j_str(c, "id")?
+        title: j_str(c, "title")?
+        enabled: j_bool(c, "enabled", true)?
+        description: j_str(c, "description")?
+        max_concurrent: j_u64(c, "max_concurrent", 0u64)?
+        color: j_str(c, "color")?
+        notify_success: j_str(c, "notify_success")?
+        notify_fail: j_str(c, "notify_fail")?
+        web_hook: j_str(c, "web_hook")?
+        cpu_limit: j_u64(c, "cpu_limit", 0u64)?
+        cpu_sustain: j_u64(c, "cpu_sustain", 0u64)?
+        memory_limit: j_u64(c, "memory_limit", 0u64)?
+        memory_sustain: j_u64(c, "memory_sustain", 0u64)?
+    }
+}
+
+fn parse_job(c: std.json.Cursor) -> JobRow fails { std.json.Bad } {
+    let status = j_str(c, "status")?
+    let complete = j_bool(c, "complete", false)?
+    let aborted = j_bool(c, "aborted", false)?
+    let .Some(cpu) = c.get_field("cpu")? else {
+        return build_job(c, status, complete, aborted, 0.0, 0.0, 0.0, 0.0)?
+    }
+    let cpu_cur = j_f64(cpu, "current", 0.0)?
+    let cpu_max = j_f64(cpu, "max", 0.0)?
+    let .Some(mem) = c.get_field("mem")? else {
+        return build_job(c, status, complete, aborted, cpu_cur, cpu_max, 0.0, 0.0)?
+    }
+    let mem_cur = j_f64(mem, "current", 0.0)?
+    let mem_max = j_f64(mem, "max", 0.0)?
+    build_job(c, status, complete, aborted, cpu_cur, cpu_max, mem_cur, mem_max)?
+}
+
+priv fn build_job(c: std.json.Cursor, status: str, complete: bool, aborted: bool,
+    cpu_cur: f64, cpu_max: f64, mem_cur: f64, mem_max: f64) -> JobRow fails { std.json.Bad } {
+    let effective_status: str = if status.len() > 0 { status.clone() } else if complete { "complete" } else { "active" }
+    JobRow {
+        id: j_str(c, "id")?
+        event: j_str(c, "event")?
+        event_title: j_str(c, "event_title")?
+        title: j_str(c, "title")?
+        status: effective_status
+        complete: complete
+        aborted: aborted
+        code: j_i64(c, "code", 0i64)?
+        description: j_str(c, "description")?
+        progress: j_f64(c, "progress", 0.0)?
+        elapsed: j_f64(c, "elapsed", 0.0)?
+        cpu_current: cpu_cur
+        cpu_max: cpu_max
+        mem_current: mem_cur
+        mem_max: mem_max
+        log_file_size: j_u64(c, "log_file_size", 0u64)?
+        time_start: j_f64(c, "time_start", 0.0)?
+        time_end: j_f64(c, "time_end", 0.0)?
+        source: j_str(c, "source")?
+        plugin_title: j_str(c, "plugin_title")?
+        category_title: j_str(c, "category_title")?
+        perf: j_str(c, "perf")?
+        attempts: j_u64(c, "attempts", 0u64)?
+        retries_left: j_u64(c, "retries_left", 0u64)?
+        pid: j_u64(c, "pid", 0u64)?
+    }
+}
+
+fn parse_status_version(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    j_str(c, "version")?
+}
+
+fn parse_master_enabled(c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let .Some(st) = c.get_field("state")? else { return false }
+    j_bool(st, "enabled", false)?
+}
+
+fn parse_rows_events_body(body: str) -> Result<Vec<EventRow>, str> {
+    match try events_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid event list response"),
+    }
+}
+
+fn events_body(body: str) -> Vec<EventRow> fails { std.json.Bad } {
+    let out: Vec<EventRow> = []
+    let root = std.json.Cursor.new(body)
+    let .Some(rows) = rows_cursor(root, "rows")? else { return out }
+    let cur = rows
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        out.push(parse_event_row(elem)?)
+    }
+    out
+}
+
+fn parse_event_body(body: str) -> Result<EventFull, str> {
+    match try event_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid event response"),
+    }
+}
+
+fn event_body(body: str) -> EventFull fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let .Some(ev) = root.get_field("event")? else { return EventFull {} }
+    parse_event_full(ev)?
+}
+
+fn parse_plugins_body(body: str) -> Result<Vec<PluginRow>, str> {
+    match try plugins_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid plugin list response"),
+    }
+}
+
+fn plugins_body(body: str) -> Vec<PluginRow> fails { std.json.Bad } {
+    let out: Vec<PluginRow> = []
+    let root = std.json.Cursor.new(body)
+    let .Some(rows) = rows_cursor(root, "rows")? else { return out }
+    let cur = rows
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        out.push(parse_plugin_row(elem)?)
+    }
+    out
+}
+
+fn parse_categories_body(body: str) -> Result<Vec<CategoryRow>, str> {
+    match try categories_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid category list response"),
+    }
+}
+
+fn categories_body(body: str) -> Vec<CategoryRow> fails { std.json.Bad } {
+    let out: Vec<CategoryRow> = []
+    let root = std.json.Cursor.new(body)
+    let .Some(rows) = rows_cursor(root, "rows")? else { return out }
+    let cur = rows
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        out.push(parse_category_row(elem)?)
+    }
+    out
+}
+
+fn parse_jobs_array(root: std.json.Cursor, key: str) -> Vec<JobRow> fails { std.json.Bad } {
+    let out: Vec<JobRow> = []
+    let .Some(rows) = rows_cursor(root, key)? else { return out }
+    let cur = rows
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        out.push(parse_job(elem)?)
+    }
+    out
+}
+
+fn parse_history_body(body: str) -> Result<Vec<JobRow>, str> {
+    match try history_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid history response"),
+    }
+}
+
+fn history_body(body: str) -> Vec<JobRow> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    parse_jobs_array(root, "rows")?
+}
+
+fn parse_active_jobs_body(body: str) -> Result<Vec<JobRow>, str> {
+    match try active_jobs_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid active jobs response"),
+    }
+}
+
+fn active_jobs_body(body: str) -> Vec<JobRow> fails { std.json.Bad } {
+    let out: Vec<JobRow> = []
+    let root = std.json.Cursor.new(body)
+    let .Some(jobs) = root.get_field("jobs")? else { return out }
+    if !(jobs.kind()? is .Object) { return out }
+    let cur = jobs
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        out.push(parse_job(f.value)?)
+    }
+    out
+}
+
+fn parse_job_status_body(body: str) -> Result<JobRow, str> {
+    match try job_status_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid job status response"),
+    }
+}
+
+fn job_status_body(body: str) -> JobRow fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let .Some(job) = root.get_field("job")? else { return JobRow {} }
+    parse_job(job)?
+}
+
+fn parse_job_log_body(body: str) -> Result<JobLog, str> {
+    match try job_log_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid job log response"),
+    }
+}
+
+pub struct JobLog { pub log: str = "", pub size: u64 = 0u64 }
+
+fn job_log_body(body: str) -> JobLog fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    JobLog { log: j_str(root, "log")?, size: j_u64(root, "size", 0u64)? }
+}
+
+fn parse_queues_body(body: str) -> Result<Vec<JobRow>, str> {
+    match try queues_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid queue response"),
+    }
+}
+
+fn queues_body(body: str) -> Vec<JobRow> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    parse_jobs_array(root, "rows")?
+}
+
+fn list_total_inner(root: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let .Some(l) = root.get_field("list")? else { return 0u64 }
+    j_u64(l, "length", 0u64)?
+}
+
+fn parse_list_total(body: str) -> u64 {
+    let root = std.json.Cursor.new(body)
+    match try list_total_inner(root) {
+        .Ok(n) => n,
+        .Err(_) => 0u64,
+    }
+}
+
+fn parse_activity_body(body: str) -> Result<Vec<ActivityRow>, str> {
+    match try activity_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid activity response"),
+    }
+}
+
+fn activity_body(body: str) -> Vec<ActivityRow> fails { std.json.Bad } {
+    let out: Vec<ActivityRow> = []
+    let root = std.json.Cursor.new(body)
+    let .Some(rows) = rows_cursor(root, "rows")? else { return out }
+    let cur = rows
+    loop {
+        let .Some(e) = cur.next_elem()? else { break }
+        out.push(ActivityRow {
+            id: j_str(e, "id")?
+            time: j_f64(e, "time", 0.0)?
+            kind: j_str(e, "type")?
+            description: j_str(e, "description")?
+            username: j_str(e, "username")?
+            ip: j_str(e, "ip")?
+            details: j_str(e, "details")?
+        })
+    }
+    out
+}
+
+fn parse_api_keys_body(body: str) -> Result<Vec<ApiKeyRow>, str> {
+    match try api_keys_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid API key list response"),
+    }
+}
+
+fn api_keys_body(body: str) -> Vec<ApiKeyRow> fails { std.json.Bad } {
+    let out: Vec<ApiKeyRow> = []
+    let root = std.json.Cursor.new(body)
+    let .Some(rows) = rows_cursor(root, "rows")? else { return out }
+    let cur = rows
+    loop {
+        let .Some(e) = cur.next_elem()? else { break }
+        let key = j_str(e, "key")?
+        let title = j_str(e, "title")?
+        let desc = j_str(e, "description")?
+        let enabled = j_bool(e, "enabled", true)?
+        let created = j_f64(e, "created", 0.0)?
+        let admin = false
+        let ce = false
+        let ee = false
+        let de = false
+        let re = false
+        let ae = false
+        let su = false
+        let jro = false
+        let .Some(pv) = e.get_field("privileges")? else {
+            out.push(ApiKeyRow { key, title, description: desc, enabled, created, admin: false,
+                create_events: false, edit_events: false, delete_events: false, run_events: false,
+                abort_events: false, state_update: false, job_read_only: false })
+            continue
+        }
+        if pv.kind()? is .Object {
+            out.push(ApiKeyRow {
+                key, title, description: desc, enabled, created
+                admin: j_bool(pv, "admin", false)?
+                create_events: j_bool(pv, "create_events", false)?
+                edit_events: j_bool(pv, "edit_events", false)?
+                delete_events: j_bool(pv, "delete_events", false)?
+                run_events: j_bool(pv, "run_events", false)?
+                abort_events: j_bool(pv, "abort_events", false)?
+                state_update: j_bool(pv, "state_update", false)?
+                job_read_only: j_bool(pv, "job_read_only", false)?
+            })
+        } else {
+            out.push(ApiKeyRow { key, title, description: desc, enabled, created, admin: false,
+                create_events: false, edit_events: false, delete_events: false, run_events: false,
+                abort_events: false, state_update: false, job_read_only: false })
+        }
+        let _ = (admin, ce, ee, de, re, ae, su, jro)
+    }
+    out
+}
+
+fn parse_settings_body(body: str) -> Result<SettingsData, str> {
+    match try settings_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid settings response"),
+    }
+}
+
+fn settings_body(body: str) -> SettingsData fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let .Some(s) = root.get_field("settings")? else { return SettingsData {} }
+    SettingsData {
+        smtp_hostname: j_str(s, "smtp_hostname")?
+        smtp_port: j_u64(s, "smtp_port", 0u64)?
+        smtp_user: j_str(s, "smtp_user")?
+        smtp_pass_set: j_bool(s, "smtp_pass_set", false)?
+        smtp_tls: j_bool(s, "smtp_tls", true)?
+        email_from: j_str(s, "email_from")?
+        base_app_url: j_str(s, "base_app_url")?
+        universal_web_hook: j_str(s, "universal_web_hook")?
+        max_jobs: j_u64(s, "max_jobs", 0u64)?
+        list_row_max: j_u64(s, "list_row_max", 0u64)?
+        job_data_expire_days: j_u64(s, "job_data_expire_days", 0u64)?
+        default_timeout: j_u64(s, "default_timeout", 0u64)?
+    }
+}
+
+fn parse_dashboard_body(body: str) -> Result<DashboardData, str> {
+    match try dashboard_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid dashboard response"),
+    }
+}
+
+fn dashboard_body(body: str) -> DashboardData fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let stats = j_get_stats(root, "stats")?
+    let active = parse_jobs_array(root, "active")?
+    let upcoming: Vec<UpcomingRow> = []
+    let .Some(up) = rows_cursor(root, "upcoming")? else {
+        return DashboardData { stats, active, upcoming, queued: [] }
+    }
+    let cur = up
+    loop {
+        let .Some(e) = cur.next_elem()? else { break }
+        upcoming.push(UpcomingRow {
+            id: j_str(e, "id")?
+            title: j_str(e, "title")?
+            category: j_str(e, "category")?
+            category_title: j_str(e, "category_title")?
+            plugin: j_str(e, "plugin")?
+            plugin_title: j_str(e, "plugin_title")?
+            time: j_f64(e, "time", 0.0)?
+            scheduled_time: j_f64(e, "scheduled_time", 0.0)?
+            countdown: j_f64(e, "countdown", 0.0)?
+        })
+    }
+    DashboardData { stats, active, upcoming, queued: [] }
+}
+
+fn j_get_stats(root: std.json.Cursor, key: str) -> DashboardStats fails { std.json.Bad } {
+    let .Some(s) = root.get_field(key)? else { return DashboardStats {} }
+    DashboardStats {
+        events: j_u64(s, "events", 0u64)?
+        categories: j_u64(s, "categories", 0u64)?
+        plugins: j_u64(s, "plugins", 0u64)?
+        jobs_completed_today: j_u64(s, "jobs_completed_today", 0u64)?
+        jobs_failed_today: j_u64(s, "jobs_failed_today", 0u64)?
+        active_jobs: j_u64(s, "active_jobs", 0u64)?
+        queued_jobs: j_u64(s, "queued_jobs", 0u64)?
+        success_rate: j_f64(s, "success_rate", 0.0)?
+    }
+}
+
+fn parse_event_stats_body(body: str) -> Result<EventStatsData, str> {
+    match try event_stats_body(body) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("Invalid event stats response"),
+    }
+}
+
+fn event_stats_body(body: str) -> EventStatsData fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let event_title = ""
+    let .Some(ev) = root.get_field("event")? else { return EventStatsData {} }
+    event_title = j_str(ev, "title")?
+    let .Some(st) = root.get_field("stats")? else {
+        return EventStatsData { event_title, history: [] }
+    }
+    let history = parse_jobs_array(root, "history")?
+    EventStatsData {
+        event_title
+        total: j_u64(st, "total", 0u64)?
+        success: j_u64(st, "success", 0u64)?
+        fail: j_u64(st, "fail", 0u64)?
+        success_rate: j_f64(st, "success_rate", 0.0)?
+        avg_elapsed: j_f64(st, "avg_elapsed", 0.0)?
+        avg_cpu: j_f64(st, "avg_cpu", 0.0)?
+        avg_mem: j_f64(st, "avg_mem", 0.0)?
+        avg_log_size: j_f64(st, "avg_log_size", 0.0)?
+        last_result: j_str(st, "last_result")?
+        last_run: j_f64(st, "last_run", 0.0)?
+        history: history
+    }
+}
+
+// ---- API client ----
+
+pub struct ApiResp {
+    pub ok: bool = false
+    pub connected: bool = false
+    pub error: str = ""
+    pub body: str = ""
+}
+
+fn inspect_body_inner(body: str) -> (bool, str) fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let .Some(code_c) = root.get_field("code")? else { return (false, "Invalid JSON response from daemon") }
+    let kind = code_c.kind()?
+    let is_ok = match kind {
+        .Number => code_c.as_f64()? == 0.0,
+        .Bool => !code_c.as_bool()?,
+        .Str => {
+            let s = code_c.as_str()?
+            s == "0" || s.len() == 0
+        },
+        _ => false,
+    }
+    if is_ok { return (true, "") }
+    let desc = match root.get_field("description")? {
+        .Some(d) => match d.kind()? {
+            .Str => d.as_str()?,
+            .Number => {
+                let o = ""
+                std.text.push_f64_shortest(mut o, d.as_f64()?)
+                o
+            },
+            _ => "",
+        },
+        .None => "",
+    }
+    let code_text = match kind {
+        .Str => code_c.as_str()?,
+        .Number => {
+            let o = "error"
+            std.text.push_f64_shortest(mut o, code_c.as_f64()?)
+            o
+        },
+        _ => "error",
+    }
+    if desc.len() > 0 {
+        if code_text.len() > 0 && code_text != "error" && code_text != "0" {
+            return (false, "${desc} [${code_text}]")
+        }
+        return (false, desc)
+    }
+    (false, "API error: ${code_text}")
+}
+
+fn inspect_api_body(body: str) -> (bool, str) {
+    match try inspect_body_inner(body) {
+        .Ok(v) => v,
+        .Err(_) => (false, "Invalid JSON response from daemon"),
+    }
+}
+
+fn api_call(base: str, key: str, endpoint: str, body_json: str) -> ApiResp needs { http.Client } {
+    let url = "${base}${API_PREFIX}${endpoint}/v1"
+    let base_req = http.ClientRequest.post(url).with_json_body(body_json)
+    let req: http.ClientRequest = if key.len() > 0 {
+        try {
+            base_req.with_header("X-API-Key", key)?
+        } catch {
+            http.InvalidHeader.EmptyName => return ApiResp { ok: false, connected: true, error: "Could not set API key header", body: "" },
+            http.InvalidHeader.BadNameByte { .. } => return ApiResp { ok: false, connected: true, error: "Could not set API key header", body: "" },
+            http.InvalidHeader.BadValueByte { .. } => return ApiResp { ok: false, connected: true, error: "Could not set API key header", body: "" },
+            http.InvalidHeader.EmptyBearerToken => return ApiResp { ok: false, connected: true, error: "Could not set API key header", body: "" },
+        }
+    } else {
+        base_req
+    }
+    let req2 = req
+        .with_timeout(http.ClientTimeout { connect_ms: 1500, headers_ms: 4000, total_ms: 6000, idle_ms: 4000 })
+        .with_max_response_bytes(8u64 * 1024u64 * 1024u64)
+    let res: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(req2)
+    match res {
+        .Err(err) => ApiResp {
+            ok: false
+            connected: false
+            error: http.ClientError.describe(err)
+            body: ""
+        },
+        .Ok(resp) => {
+            let status = resp.status
+            let body_bytes = resp.body
+            let text: str = match try std.text.from_utf8(body_bytes) {
+                .Ok(s) => s,
+                .Err(_) => "",
+            }
+            if text.len() == 0 && status >= 200u16 && status < 300u16 {
+                return ApiResp { ok: true, connected: true, error: "", body: "{\"code\":0}" }
+            }
+            if text.len() == 0 {
+                return ApiResp { ok: false, connected: true, error: "HTTP ${status}: empty response", body: "" }
+            }
+            let (env_ok, env_err) = inspect_api_body(text)
+            if status < 200u16 || status >= 300u16 {
+                let msg = if env_err.len() > 0 && env_err != "Invalid JSON response from daemon" {
+                    "HTTP ${status}: ${env_err}"
+                } else {
+                    "HTTP ${status} from daemon"
+                }
+                return ApiResp { ok: false, connected: true, error: msg, body: text }
+            }
+            if !env_ok {
+                return ApiResp { ok: false, connected: true, error: env_err, body: text }
+            }
+            ApiResp { ok: true, connected: true, error: "", body: text }
+        }
+    }
+}
+
+fn extract_id(body: str) -> str {
+    let root = std.json.Cursor.new(body)
+    match try root.get_field("id") {
+        .Ok(.Some(v)) => match try v.as_str() { .Ok(s) => s, .Err(_) => "" },
+        _ => "",
+    }
+}
+
+fn extract_key(body: str) -> str {
+    let root = std.json.Cursor.new(body)
+    match try root.get_field("key") {
+        .Ok(.Some(v)) => match try v.as_str() { .Ok(s) => s, .Err(_) => "" },
+        _ => "",
+    }
+}
+
+fn ids_text_inner(body: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let .Some(ids) = root.get_field("ids")? else { return "" }
+    if !(ids.kind()? is .Array) { return "" }
+    let out = ""
+    let cur = ids
+    loop {
+        let .Some(e) = cur.next_elem()? else { break }
+        if e.kind()? is .Str {
+            if out.len() > 0 { out.push(", ") }
+            out.push(e.as_str()?)
+        }
+    }
+    out
+}
+
+fn extract_ids_text(body: str) -> str {
+    match try ids_text_inner(body) {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+}

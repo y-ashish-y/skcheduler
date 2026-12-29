@@ -1,0 +1,1810 @@
+/// Application state, messages, and update logic.
+namespace skcheduler.desktop
+
+@derive(Copy, Eq) pub enum TimingField { Minutes, Hours, Days, Weekdays, Months, Years }
+@derive(Copy, Eq) pub enum EditorNumField {
+    MaxChildren, Timeout, Retries, RetryDelay, QueueMax, CpuLimit, CpuSustain,
+    MemoryLimit, MemorySustain, LogMaxSize,
+}
+@derive(Copy, Eq) pub enum EditorFlag { Queue, CatchUp, Detached, ChainDisabled }
+@derive(Copy, Eq) pub enum EditorTextField { Chain, ChainError, WebHook, NotifySuccess, NotifyFail, Notes }
+@derive(Copy, Eq) pub enum CatField {
+    Title, Description, MaxConcurrent, Color, CpuLimit, CpuSustain,
+    MemoryLimit, MemorySustain, NotifySuccess, NotifyFail, WebHook,
+}
+@derive(Copy, Eq) pub enum PluginField { Id, Title, Executable, Cwd, Uid, Notes }
+@derive(Copy, Eq) pub enum PluginParamField { Id, Label, Kind, Value, Menu, Size }
+@derive(Copy, Eq) pub enum SettingsField {
+    SmtpHostname, SmtpPort, SmtpUser, SmtpPass, EmailFrom, BaseAppUrl,
+    UniversalWebHook, MaxJobs, ListRowMax, JobDataExpireDays, DefaultTimeout,
+}
+@derive(Copy, Eq) pub enum KeyPriv {
+    Admin, CreateEvents, EditEvents, DeleteEvents, RunEvents, AbortEvents,
+    StateUpdate, JobReadOnly,
+}
+
+pub enum Msg {
+    Nav(Screen)
+    Refresh
+    Retry
+    Tick
+    DismissBanner
+    ToggleMaster
+    // Dashboard / jobs
+    OpenJob { id: str }
+    CloseJobDetail
+    AbortJob { id: str }
+    FlushQueue
+    JobsTab(JobsTab)
+    ClearJobsFilter
+    // Schedule
+    NewEvent
+    EditEvent { id: str }
+    RunEvent { id: str }
+    EventHistory { id: str, title: str }
+    EventStats { id: str }
+    DeleteEvent { id: str }
+    ToggleEvent { id: str }
+    CloseStats
+    // Event editor
+    EditorTitle(str)
+    EditorTimezone(str)
+    EditorToggleEnabled
+    EditorToggleScheduled
+    ToggleEditorCategoryMenu
+    PickEditorCategory(u64)
+    ToggleEditorPluginMenu
+    PickEditorPlugin(u64)
+    EditorTiming { field: TimingField, text: str }
+    EditorCrontab(str)
+    ApplyCrontab
+    EditorScriptLine { index: u64, text: str }
+    ScriptLineAdd
+    ScriptLineRemove { index: u64 }
+    EditorParamValue { index: u64, text: str }
+    EditorParamKey { index: u64, text: str }
+    EditorParamToggle { index: u64 }
+    EditorParamRemove { index: u64 }
+    EditorParamAdd
+    EditorNum { field: EditorNumField, text: str }
+    EditorFlag { flag: EditorFlag, value: bool }
+    EditorToggleFlag { flag: EditorFlag }
+    EditorText { field: EditorTextField, text: str }
+    EditorSave
+    EditorRunNow
+    EditorCancel
+    // Categories
+    NewCategory
+    EditCategory { id: str }
+    DeleteCategory { id: str }
+    CatFieldEdit { field: CatField, text: str }
+    CatToggleEnabled
+    CatSave
+    CatCancel
+    // Plugins
+    NewPlugin
+    EditPlugin { id: str }
+    DeletePlugin { id: str }
+    PluginFieldEdit { field: PluginField, text: str }
+    PluginToggleEnabled
+    PluginParamAdd
+    PluginParamRemove { index: u64 }
+    PluginParamEdit { index: u64, field: PluginParamField, text: str }
+    PluginSave
+    PluginCancel
+    // Activity
+    ActivityPrev
+    ActivityNext
+    // API keys
+    NewApiKey
+    ApiKeyTitle(str)
+    ApiKeyDescription(str)
+    ApiKeyToggleEnabled
+    ApiKeyToggleAdmin
+    ApiKeyTogglePriv { which: KeyPriv }
+    ApiKeySave
+    ApiKeyCancel
+    ApiKeyToggle { id: str }
+    ApiKeyDelete { id: str }
+    DismissNewKey
+    // Settings
+    SettingsEdit { field: SettingsField, text: str }
+    SettingsToggleTls
+    SettingsSave
+}
+
+pub struct ParamEdit {
+    pub id: str = ""
+    pub label: str = ""
+    pub kind: str = "text"
+    pub value: str = ""
+    pub menu: str = ""
+    pub size: str = "0"
+    pub extra: bool = false
+}
+
+pub struct EventEditor {
+    pub gen: u64 = 0u64
+    pub id: str = ""
+    pub title: str = ""
+    pub enabled: bool = true
+    pub category: str = "general"
+    pub plugin: str = "shell"
+    pub target: str = "local"
+    pub timezone: str = "UTC"
+    pub scheduled: bool = true
+    pub years_text: str = ""
+    pub months_text: str = ""
+    pub days_text: str = ""
+    pub weekdays_text: str = ""
+    pub hours_text: str = "0"
+    pub minutes_text: str = "0"
+    pub crontab_text: str = ""
+    pub script_lines: Vec<str> = []
+    pub params: Vec<ParamEdit> = []
+    pub max_children: str = "1"
+    pub timeout: str = "0"
+    pub retries: str = "0"
+    pub retry_delay: str = "0"
+    pub queue: bool = false
+    pub queue_max: str = "0"
+    pub catch_up: bool = false
+    pub detached: bool = false
+    pub chain: str = ""
+    pub chain_error: str = ""
+    pub chain_disabled: bool = false
+    pub cpu_limit: str = "0"
+    pub cpu_sustain: str = "0"
+    pub memory_limit: str = "0"
+    pub memory_sustain: str = "0"
+    pub log_max_size: str = "0"
+    pub web_hook: str = ""
+    pub notify_success: str = ""
+    pub notify_fail: str = ""
+    pub notes: str = ""
+    pub category_menu_open: bool = false
+    pub plugin_menu_open: bool = false
+    pub error: str = ""
+}
+
+pub struct CategoryForm {
+    pub gen: u64 = 0u64
+    pub id: str = ""
+    pub title: str = ""
+    pub enabled: bool = true
+    pub description: str = ""
+    pub max_concurrent: str = "0"
+    pub color: str = ""
+    pub cpu_limit: str = "0"
+    pub cpu_sustain: str = "0"
+    pub memory_limit: str = "0"
+    pub memory_sustain: str = "0"
+    pub notify_success: str = ""
+    pub notify_fail: str = ""
+    pub web_hook: str = ""
+    pub error: str = ""
+}
+
+pub struct PluginForm {
+    pub gen: u64 = 0u64
+    pub id: str = ""
+    pub title: str = ""
+    pub enabled: bool = true
+    pub executable: str = ""
+    pub cwd: str = ""
+    pub uid: str = ""
+    pub notes: str = ""
+    pub params: Vec<ParamEdit> = []
+    pub error: str = ""
+}
+
+pub struct ApiKeyForm {
+    pub gen: u64 = 0u64
+    pub title: str = ""
+    pub description: str = ""
+    pub enabled: bool = true
+    pub admin: bool = false
+    pub create_events: bool = true
+    pub edit_events: bool = true
+    pub delete_events: bool = true
+    pub run_events: bool = true
+    pub abort_events: bool = true
+    pub state_update: bool = true
+    pub job_read_only: bool = false
+    pub error: str = ""
+}
+
+pub struct SettingsForm {
+    pub smtp_hostname: str = ""
+    pub smtp_port: str = "0"
+    pub smtp_user: str = ""
+    pub smtp_pass: str = ""
+    pub smtp_pass_set: bool = false
+    pub smtp_tls: bool = true
+    pub email_from: str = ""
+    pub base_app_url: str = ""
+    pub universal_web_hook: str = ""
+    pub max_jobs: str = "0"
+    pub list_row_max: str = "0"
+    pub job_data_expire_days: str = "0"
+    pub default_timeout: str = "0"
+}
+
+pub struct App {
+    pub api_base: str = DEFAULT_API
+    pub api_key: str = ""
+    pub data_dir: str = ""
+    pub screen: Screen = .Dashboard
+    pub connected: bool = false
+    pub conn_error: str = ""
+    pub server_version: str = ""
+    pub server_hostname: str = ""
+    pub master_enabled: bool = false
+    pub master_loaded: bool = false
+    pub banner: str = ""
+    pub banner_tone: u8 = 0u8
+    pub gen: u64 = 0u64
+    // dashboard
+    pub dash_stats: DashboardStats = DashboardStats {}
+    pub upcoming: Vec<UpcomingRow> = []
+    pub active_jobs: Vec<JobRow> = []
+    pub queue_jobs: Vec<JobRow> = []
+    pub history_jobs: Vec<JobRow> = []
+    // schedule
+    pub events: Vec<EventRow> = []
+    pub pending_delete_event: str = ""
+    // jobs
+    pub jobs_tab: JobsTab = .Active
+    pub jobs_filter_event: str = ""
+    pub jobs_filter_title: str = ""
+    pub job_detail_open: bool = false
+    pub selected_job: JobRow = JobRow {}
+    pub selected_job_log: str = ""
+    pub selected_job_log_error: str = ""
+    // editor
+    pub editor_open: bool = false
+    pub editor: EventEditor = EventEditor {}
+    // stats
+    pub stats_event_id: str = ""
+    pub stats: EventStatsData = EventStatsData {}
+    // categories
+    pub categories: Vec<CategoryRow> = []
+    pub cat_form_open: bool = false
+    pub cat_form: CategoryForm = CategoryForm {}
+    pub cat_is_new: bool = true
+    // plugins
+    pub plugins: Vec<PluginRow> = []
+    pub plugin_form_open: bool = false
+    pub plugin_form: PluginForm = PluginForm {}
+    pub plugin_is_new: bool = true
+    // activity
+    pub activity: Vec<ActivityRow> = []
+    pub activity_offset: u64 = 0u64
+    pub activity_has_more: bool = false
+    // api keys
+    pub api_keys: Vec<ApiKeyRow> = []
+    pub key_form_open: bool = false
+    pub key_form: ApiKeyForm = ApiKeyForm {}
+    pub new_api_key: str = ""
+    // settings
+    pub settings: SettingsForm = SettingsForm {}
+    pub settings_gen: u64 = 0u64
+}
+
+// ---- lookups ----
+
+fn find_plugin_index(plugins: Vec<PluginRow>, id: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < plugins.len() {
+        if plugins.get_view(i) is .Some(p) {
+            if p.id == id { return .Some(i) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn find_category_index(categories: Vec<CategoryRow>, id: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < categories.len() {
+        if categories.get_view(i) is .Some(c) {
+            if c.id == id { return .Some(i) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn find_event_index(events: Vec<EventRow>, id: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < events.len() {
+        if events.get_view(i) is .Some(e) {
+            if e.id == id { return .Some(i) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn category_title_of(categories: Vec<CategoryRow>, id: str) -> str {
+    let i: u64 = 0u64
+    while i < categories.len() {
+        if categories.get_view(i) is .Some(c) {
+            if c.id == id {
+                if c.title.len() > 0 { return c.title.clone() }
+                return c.id.clone()
+            }
+        }
+        i += 1u64
+    }
+    if id.len() > 0 { id.clone() } else { "—" }
+}
+
+fn plugin_title_of(plugins: Vec<PluginRow>, id: str) -> str {
+    let i: u64 = 0u64
+    while i < plugins.len() {
+        if plugins.get_view(i) is .Some(p) {
+            if p.id == id {
+                if p.title.len() > 0 { return p.title.clone() }
+                return p.id.clone()
+            }
+        }
+        i += 1u64
+    }
+    if id.len() > 0 { id.clone() } else { "—" }
+}
+
+fn plugin_script_default(plugins: Vec<PluginRow>, plugin_id: str) -> str {
+    let i: u64 = 0u64
+    while i < plugins.len() {
+        if plugins.get_view(i) is .Some(p) {
+            if p.id == plugin_id {
+                let j: u64 = 0u64
+                while j < p.params.len() {
+                    if p.params.get_view(j) is .Some(pr) {
+                        if pr.id == "script" { return pr.value.clone() }
+                    }
+                    j += 1u64
+                }
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+fn split_lines(text: str) -> Vec<str> {
+    let out = text.split("\n")
+    if out.len() == 0u64 { out.push("") }
+    out
+}
+
+fn params_have(params: Vec<ParamEdit>, id: str) -> bool {
+    let i: u64 = 0u64
+    while i < params.len() {
+        if params.get_view(i) is .Some(p) {
+            if p.id == id { return true }
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn param_kv_value(params: Vec<ParamKV>, id: str) -> Option<str> {
+    let i: u64 = 0u64
+    while i < params.len() {
+        if params.get_view(i) is .Some(p) {
+            if p.key == id { return .Some(p.value.clone()) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn default_params_from_plugin(plugins: Vec<PluginRow>, plugin_id: str, skip_script: bool) -> Vec<ParamEdit> {
+    let out: Vec<ParamEdit> = []
+    let i: u64 = 0u64
+    while i < plugins.len() {
+        if plugins.get_view(i) is .Some(p) {
+            if p.id == plugin_id {
+                let j: u64 = 0u64
+                while j < p.params.len() {
+                    if p.params.get_view(j) is .Some(pr) {
+                        let skip = skip_script && plugin_id == "shell" && pr.id == "script"
+                        if !skip {
+                            out.push(ParamEdit {
+                                id: pr.id.clone()
+                                label: pr.label.clone()
+                                kind: pr.kind.clone()
+                                value: pr.value.clone()
+                                menu: pr.menu.clone()
+                                size: "${pr.size}"
+                                extra: false
+                            })
+                        }
+                    }
+                    j += 1u64
+                }
+                return out
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+fn editor_params_for_event(plugins: Vec<PluginRow>, full: EventFull) -> (Vec<ParamEdit>, Vec<str>) {
+    let params: Vec<ParamEdit> = []
+    let script_lines: Vec<str> = []
+    let script_seen = false
+    let find_plugin = 0u64
+    while find_plugin < plugins.len() {
+        if plugins.get_view(find_plugin) is .Some(p) {
+            if p.id == full.plugin {
+                let j: u64 = 0u64
+                while j < p.params.len() {
+                    if p.params.get_view(j) is .Some(pr) {
+                        let val = param_kv_value(full.params, pr.id) ?? pr.value.clone()
+                        if full.plugin == "shell" && pr.id == "script" {
+                            let lines = split_lines(val)
+                            for ln in lines { script_lines.push(ln.clone()) }
+                            script_seen = true
+                        } else {
+                            params.push(ParamEdit {
+                                id: pr.id.clone()
+                                label: pr.label.clone()
+                                kind: pr.kind.clone()
+                                value: val
+                                menu: pr.menu.clone()
+                                size: "${pr.size}"
+                                extra: false
+                            })
+                        }
+                    }
+                    j += 1u64
+                }
+            }
+        }
+        find_plugin += 1u64
+    }
+    for kv in full.params {
+        if full.plugin == "shell" && kv.key == "script" {
+            if !script_seen {
+                let lines = split_lines(kv.value)
+                for ln in lines { script_lines.push(ln.clone()) }
+                script_seen = true
+            }
+        } else if !params_have(params, kv.key) {
+            params.push(ParamEdit {
+                id: kv.key.clone()
+                label: kv.key.clone()
+                kind: "text"
+                value: kv.value.clone()
+                menu: ""
+                size: "0"
+                extra: true
+            })
+        }
+    }
+    if full.plugin == "shell" && !script_seen {
+        let def = plugin_script_default(plugins, full.plugin)
+        let lines = split_lines(def)
+        for ln in lines { script_lines.push(ln.clone()) }
+    }
+    if full.plugin == "shell" && script_lines.len() == 0u64 { script_lines.push("") }
+    (params, script_lines)
+}
+
+fn make_editor(app: App, move full: EventFull) -> EventEditor {
+    let (params, script_lines) = editor_params_for_event(app.plugins, full)
+    let scheduled = full.timing.present
+    let minutes_text = list_to_text(full.timing.minutes)
+    let hours_text = list_to_text(full.timing.hours)
+    let days_text = list_to_text(full.timing.days)
+    let weekdays_text = list_to_text(full.timing.weekdays)
+    let months_text = list_to_text(full.timing.months)
+    let years_text = list_to_text(full.timing.years)
+    EventEditor {
+        gen: app.gen
+        id: full.id
+        title: full.title
+        enabled: full.enabled
+        category: full.category
+        plugin: full.plugin
+        target: full.target
+        timezone: if full.timezone.len() > 0 { full.timezone } else { "UTC" }
+        scheduled: scheduled
+        years_text: years_text
+        months_text: months_text
+        days_text: days_text
+        weekdays_text: weekdays_text
+        hours_text: hours_text
+        minutes_text: minutes_text
+        crontab_text: ""
+        script_lines: script_lines
+        params: params
+        max_children: "${full.max_children}"
+        timeout: "${full.timeout}"
+        retries: "${full.retries}"
+        retry_delay: "${full.retry_delay}"
+        queue: full.queue
+        queue_max: "${full.queue_max}"
+        catch_up: full.catch_up
+        detached: full.detached
+        chain: full.chain
+        chain_error: full.chain_error
+        chain_disabled: full.chain_disabled
+        cpu_limit: "${full.cpu_limit}"
+        cpu_sustain: "${full.cpu_sustain}"
+        memory_limit: "${full.memory_limit}"
+        memory_sustain: "${full.memory_sustain}"
+        log_max_size: "${full.log_max_size}"
+        web_hook: full.web_hook
+        notify_success: full.notify_success
+        notify_fail: full.notify_fail
+        notes: full.notes
+    }
+}
+
+// ---- state helpers ----
+
+fn note_ok(mut app: App, message: str) {
+    app.banner = message.clone()
+    app.banner_tone = 1u8
+}
+
+fn note_warn(mut app: App, message: str) {
+    app.banner = message.clone()
+    app.banner_tone = 2u8
+}
+
+fn note_error(mut app: App, message: str) {
+    app.banner = message.clone()
+    app.banner_tone = 3u8
+}
+
+fn call_api(mut app: App, endpoint: str, body: str) -> ApiResp needs { http.Client } {
+    let r = api_call(app.api_base, app.api_key, endpoint, body)
+    if r.connected {
+        app.connected = true
+        app.conn_error = ""
+    } else {
+        app.connected = false
+        app.conn_error = r.error.clone()
+    }
+    r
+}
+
+fn apply_parse_error(mut app: App, err: str) {
+    app.connected = true
+    note_error(mut app, err)
+}
+
+// ---- loaders ----
+
+fn load_status(mut app: App) needs { http.Client } {
+    let r = api_call(app.api_base, "", "status", "{}")
+    if r.connected {
+        app.connected = true
+        app.conn_error = ""
+    } else {
+        app.connected = false
+        app.conn_error = r.error.clone()
+        return
+    }
+    if r.ok {
+        let root = std.json.Cursor.new(r.body)
+        let ver_res: Result<Option<std.json.Cursor>, std.json.Bad> = try root.get_field("version")
+        match ver_res {
+            .Ok(.Some(v)) => {
+                match try v.as_str() {
+                    .Ok(s) => { app.server_version = s }
+                    .Err(_) => (),
+                }
+            }
+            _ => (),
+        }
+        let host_res: Result<Option<std.json.Cursor>, std.json.Bad> = try root.get_field("hostname")
+        match host_res {
+            .Ok(.Some(v)) => {
+                match try v.as_str() {
+                    .Ok(s) => { app.server_hostname = s }
+                    .Err(_) => (),
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+fn load_master(mut app: App) needs { http.Client } {
+    let r = call_api(mut app, "get_master_state", "{}")
+    if !r.connected { return }
+    if !r.ok { return }
+    let root = std.json.Cursor.new(r.body)
+    let enabled_res: Result<bool, std.json.Bad> = try parse_master_enabled(root)
+    match enabled_res {
+        .Ok(b) => {
+            app.master_enabled = b
+            app.master_loaded = true
+        }
+        .Err(_) => (),
+    }
+}
+
+fn load_categories(mut app: App) needs { http.Client } {
+    let r = call_api(mut app, "get_categories", "{}")
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    match parse_categories_body(r.body) {
+        .Ok(rows) => { app.categories = rows }
+        .Err(e) => apply_parse_error(mut app, e),
+    }
+}
+
+fn load_plugins(mut app: App) needs { http.Client } {
+    let r = call_api(mut app, "get_plugins", "{}")
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    match parse_plugins_body(r.body) {
+        .Ok(rows) => { app.plugins = rows }
+        .Err(e) => apply_parse_error(mut app, e),
+    }
+}
+
+fn load_events(mut app: App) needs { http.Client } {
+    let r = call_api(mut app, "get_schedule", json_join([kv_u64("offset", 0u64), kv_u64("limit", 10000u64)]))
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    match parse_rows_events_body(r.body) {
+        .Ok(rows) => { app.events = rows }
+        .Err(e) => apply_parse_error(mut app, e),
+    }
+}
+
+fn load_dashboard(mut app: App) needs { http.Client } {
+    let r = call_api(mut app, "get_dashboard", "{}")
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    match parse_dashboard_body(r.body) {
+        .Ok(d) => {
+            app.dash_stats = d.stats
+            app.active_jobs = d.active
+            app.upcoming = d.upcoming
+        }
+        .Err(e) => { apply_parse_error(mut app, e); return }
+    }
+    let q = call_api(mut app, "get_queues", "{}")
+    if !q.connected { return }
+    if q.ok {
+        match parse_queues_body(q.body) {
+            .Ok(rows) => { app.queue_jobs = rows }
+            .Err(_) => (),
+        }
+    }
+}
+
+fn load_jobs(mut app: App) needs { http.Client } {
+    let a = call_api(mut app, "get_active_jobs", "{}")
+    if !a.connected { return }
+    if a.ok {
+        match parse_active_jobs_body(a.body) {
+            .Ok(rows) => { app.active_jobs = rows }
+            .Err(e) => apply_parse_error(mut app, e),
+        }
+    } else {
+        note_error(mut app, a.error)
+    }
+    let q = call_api(mut app, "get_queues", "{}")
+    if q.connected && q.ok {
+        match parse_queues_body(q.body) {
+            .Ok(rows) => { app.queue_jobs = rows }
+            .Err(_) => (),
+        }
+    }
+    let history_body = if app.jobs_filter_event.len() > 0 {
+        json_join([kv_str("id", app.jobs_filter_event), kv_u64("offset", 0u64), kv_u64("limit", 1000u64)])
+    } else {
+        json_join([kv_u64("offset", 0u64), kv_u64("limit", 1000u64)])
+    }
+    let endpoint = if app.jobs_filter_event.len() > 0 { "get_event_history" } else { "get_history" }
+    let h = call_api(mut app, endpoint, history_body)
+    if !h.connected { return }
+    if h.ok {
+        match parse_history_body(h.body) {
+            .Ok(rows) => { app.history_jobs = rows }
+            .Err(e) => apply_parse_error(mut app, e),
+        }
+    } else {
+        note_error(mut app, h.error)
+    }
+}
+
+fn load_activity(mut app: App) needs { http.Client } {
+    let body = json_join([kv_u64("offset", app.activity_offset), kv_u64("limit", 50u64)])
+    let r = call_api(mut app, "get_activity", body)
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    match parse_activity_body(r.body) {
+        .Ok(rows) => {
+            let total = parse_list_total(r.body)
+            if total > 0u64 {
+                app.activity_has_more = app.activity_offset + rows.len() < total
+            } else {
+                app.activity_has_more = rows.len() >= 50u64
+            }
+            app.activity = rows
+        }
+        .Err(e) => apply_parse_error(mut app, e),
+    }
+}
+
+fn load_api_keys(mut app: App) needs { http.Client } {
+    let r = call_api(mut app, "get_api_keys", "{}")
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    match parse_api_keys_body(r.body) {
+        .Ok(rows) => { app.api_keys = rows }
+        .Err(e) => apply_parse_error(mut app, e),
+    }
+}
+
+fn load_settings(mut app: App) needs { http.Client } {
+    let r = call_api(mut app, "get_settings", "{}")
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    match parse_settings_body(r.body) {
+        .Ok(sd) => {
+            app.settings = SettingsForm {
+                smtp_hostname: sd.smtp_hostname
+                smtp_port: "${sd.smtp_port}"
+                smtp_user: sd.smtp_user
+                smtp_pass: ""
+                smtp_pass_set: sd.smtp_pass_set
+                smtp_tls: sd.smtp_tls
+                email_from: sd.email_from
+                base_app_url: sd.base_app_url
+                universal_web_hook: sd.universal_web_hook
+                max_jobs: "${sd.max_jobs}"
+                list_row_max: "${sd.list_row_max}"
+                job_data_expire_days: "${sd.job_data_expire_days}"
+                default_timeout: "${sd.default_timeout}"
+            }
+            app.settings_gen += 1u64
+        }
+        .Err(e) => apply_parse_error(mut app, e),
+    }
+}
+
+fn load_event_stats(mut app: App, id: str) needs { http.Client } {
+    let r = call_api(mut app, "get_event_stats", json_join([kv_str("id", id)]))
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    match parse_event_stats_body(r.body) {
+        .Ok(st) => { app.stats = st }
+        .Err(e) => apply_parse_error(mut app, e),
+    }
+}
+
+fn load_screen(mut app: App) needs { http.Client } {
+    if app.screen is .Dashboard {
+        load_dashboard(mut app)
+    } else if app.screen is .Schedule {
+        load_categories(mut app)
+        load_plugins(mut app)
+        load_events(mut app)
+    } else if app.screen is .Jobs {
+        load_jobs(mut app)
+    } else if app.screen is .Categories {
+        load_categories(mut app)
+    } else if app.screen is .Plugins {
+        load_plugins(mut app)
+    } else if app.screen is .Activity {
+        load_activity(mut app)
+    } else if app.screen is .ApiKeys {
+        load_api_keys(mut app)
+    } else if app.screen is .Settings {
+        load_settings(mut app)
+    } else if app.screen is .EventStats {
+        if app.stats_event_id.len() > 0 {
+            let id = app.stats_event_id.clone()
+            load_event_stats(mut app, id)
+        }
+    }
+}
+
+pub fn boot(mut app: App) needs { http.Client } {
+    load_status(mut app)
+    load_master(mut app)
+    load_screen(mut app)
+}
+
+// ---- job actions ----
+
+fn fetch_job_log(mut app: App, id: str) needs { http.Client } {
+    let r = call_api(mut app, "get_job_log", json_join([kv_str("id", id)]))
+    if !r.connected { return }
+    if !r.ok {
+        app.selected_job_log = ""
+        app.selected_job_log_error = r.error.clone()
+        return
+    }
+    match parse_job_log_body(r.body) {
+        .Ok(l) => {
+            app.selected_job_log = l.log
+            app.selected_job_log_error = ""
+        }
+        .Err(e) => { app.selected_job_log_error = e }
+    }
+}
+
+fn refresh_job_detail(mut app: App, id: str) needs { http.Client } {
+    let r = call_api(mut app, "get_job_status", json_join([kv_str("id", id)]))
+    if !r.connected { return }
+    if r.ok {
+        match parse_job_status_body(r.body) {
+            .Ok(j) => { app.selected_job = j }
+            .Err(_) => (),
+        }
+    }
+    fetch_job_log(mut app, id)
+}
+
+fn open_job(mut app: App, id: str) needs { http.Client } {
+    let r = call_api(mut app, "get_job_status", json_join([kv_str("id", id)]))
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    match parse_job_status_body(r.body) {
+        .Ok(j) => {
+            app.selected_job = j
+            app.job_detail_open = true
+            app.selected_job_log = ""
+            app.selected_job_log_error = ""
+            fetch_job_log(mut app, id)
+        }
+        .Err(e) => apply_parse_error(mut app, e),
+    }
+}
+
+fn abort_job(mut app: App, id: str) needs { http.Client } {
+    let r = call_api(mut app, "abort_job", json_join([kv_str("id", id)]))
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    note_ok(mut app, "Job aborted")
+    if app.job_detail_open && app.selected_job.id == id {
+        refresh_job_detail(mut app, id)
+    } else {
+        load_screen(mut app)
+    }
+}
+
+fn run_event_id(mut app: App, id: str) needs { http.Client } {
+    let r = call_api(mut app, "run_event", json_join([kv_str("id", id)]))
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    let ids = extract_ids_text(r.body)
+    if ids.len() > 0 {
+        note_ok(mut app, "Started job ${ids}")
+    } else {
+        note_ok(mut app, "Event queued")
+    }
+}
+
+// ---- editor actions ----
+
+fn parse_timing_for_save(num: str, min: u64, max: u64, weekday: bool) -> Result<Vec<u64>, str> {
+    match parse_list_text(num, min, max, weekday) {
+        .Some(v) => .Ok(v)
+        .None => .Err("Invalid timing list: `${num}`"),
+    }
+}
+
+fn parse_required_u64(text: str, label: str) -> Result<u64, str> {
+    let t = text.trim()
+    if t.len() == 0 { return .Ok(0u64) }
+    match parse_u64_opt(t) {
+        .Some(n) => .Ok(n)
+        .None => .Err("${label} must be a non-negative integer"),
+    }
+}
+
+fn timing_object_json(e: EventEditor) -> Result<str, str> {
+    if !e.scheduled { return .Ok("null") }
+    let years = parse_timing_for_save(e.years_text, 1u64, 9999u64, false)?
+    let months = parse_timing_for_save(e.months_text, 1u64, 12u64, false)?
+    let days = parse_timing_for_save(e.days_text, 1u64, 31u64, false)?
+    let weekdays = parse_timing_for_save(e.weekdays_text, 0u64, 7u64, true)?
+    let hours = parse_timing_for_save(e.hours_text, 0u64, 23u64, false)?
+    let minutes = parse_timing_for_save(e.minutes_text, 0u64, 59u64, false)?
+    let parts: Vec<str> = []
+    if years.len() > 0 { parts.push(kv_raw("years", nums_json(years))) }
+    if months.len() > 0 { parts.push(kv_raw("months", nums_json(months))) }
+    if days.len() > 0 { parts.push(kv_raw("days", nums_json(days))) }
+    if weekdays.len() > 0 { parts.push(kv_raw("weekdays", nums_json(weekdays))) }
+    if hours.len() > 0 { parts.push(kv_raw("hours", nums_json(hours))) }
+    if minutes.len() > 0 { parts.push(kv_raw("minutes", nums_json(minutes))) }
+    .Ok(json_join(parts))
+}
+
+fn params_object_json(e: EventEditor) -> str {
+    let parts: Vec<str> = []
+    if e.plugin == "shell" {
+        let script = std.text.join(e.script_lines, "\n")
+        parts.push(kv_str("script", script))
+    }
+    let i: u64 = 0u64
+    while i < e.params.len() {
+        if e.params.get_view(i) is .Some(p) {
+            let key = p.id.trim()
+            if key.len() > 0 && !(e.plugin == "shell" && key == "script") {
+                parts.push(kv_str(key, p.value))
+            }
+        }
+        i += 1u64
+    }
+    json_join(parts)
+}
+
+fn build_editor_body(e: EventEditor) -> Result<str, str> {
+    if e.title.trim().len() == 0 { return .Err("Title is required") }
+    if e.timezone.trim().len() == 0 { return .Err("Timezone is required") }
+    if e.category.trim().len() == 0 { return .Err("Category is required") }
+    if e.plugin.trim().len() == 0 { return .Err("Plugin is required") }
+    let timing = timing_object_json(e)?
+    let max_children = parse_required_u64(e.max_children, "Max children")?
+    let timeout = parse_required_u64(e.timeout, "Timeout")?
+    let retries = parse_required_u64(e.retries, "Retries")?
+    let retry_delay = parse_required_u64(e.retry_delay, "Retry delay")?
+    let queue_max = parse_required_u64(e.queue_max, "Queue max")?
+    let cpu_limit = parse_required_u64(e.cpu_limit, "CPU limit")?
+    let cpu_sustain = parse_required_u64(e.cpu_sustain, "CPU sustain")?
+    let memory_limit = parse_required_u64(e.memory_limit, "Memory limit")?
+    let memory_sustain = parse_required_u64(e.memory_sustain, "Memory sustain")?
+    let log_max_size = parse_required_u64(e.log_max_size, "Log max size")?
+    let parts: Vec<str> = []
+    if e.id.len() > 0 { parts.push(kv_str("id", e.id)) }
+    parts.push(kv_str("title", e.title))
+    parts.push(kv_bool("enabled", e.enabled))
+    parts.push(kv_str("category", e.category))
+    parts.push(kv_str("plugin", e.plugin))
+    parts.push(kv_str("target", if e.target.len() > 0 { e.target } else { "local" }))
+    parts.push(kv_str("timezone", e.timezone.trim()))
+    parts.push(kv_raw("timing", timing))
+    parts.push(kv_raw("params", params_object_json(e)))
+    parts.push(kv_bool("queue", e.queue))
+    parts.push(kv_u64("queue_max", queue_max))
+    parts.push(kv_bool("catch_up", e.catch_up))
+    parts.push(kv_bool("detached", e.detached))
+    parts.push(kv_str("chain", e.chain.trim()))
+    parts.push(kv_str("chain_error", e.chain_error.trim()))
+    parts.push(kv_bool("chain_disabled", e.chain_disabled))
+    parts.push(kv_u64("max_children", max_children))
+    parts.push(kv_u64("timeout", timeout))
+    parts.push(kv_u64("retries", retries))
+    parts.push(kv_u64("retry_delay", retry_delay))
+    parts.push(kv_u64("cpu_limit", cpu_limit))
+    parts.push(kv_u64("cpu_sustain", cpu_sustain))
+    parts.push(kv_u64("memory_limit", memory_limit))
+    parts.push(kv_u64("memory_sustain", memory_sustain))
+    parts.push(kv_u64("log_max_size", log_max_size))
+    parts.push(kv_str("notify_success", e.notify_success.trim()))
+    parts.push(kv_str("notify_fail", e.notify_fail.trim()))
+    parts.push(kv_str("web_hook", e.web_hook.trim()))
+    parts.push(kv_str("notes", e.notes))
+    .Ok(json_join(parts))
+}
+
+fn save_editor(mut app: App, run_after: bool) needs { http.Client } {
+    let body = match build_editor_body(app.editor) {
+        .Ok(b) => b
+        .Err(e) => {
+            app.editor.error = e
+            return
+        }
+    }
+    let is_new = app.editor.id.len() == 0
+    let endpoint = if is_new { "create_event" } else { "update_event" }
+    let r = call_api(mut app, endpoint, body)
+    if !r.connected {
+        app.editor.error = "Cannot reach daemon: ${app.conn_error}"
+        return
+    }
+    if !r.ok {
+        app.editor.error = r.error.clone()
+        note_error(mut app, r.error)
+        return
+    }
+    let id = if is_new { extract_id(r.body) } else { app.editor.id.clone() }
+    if run_after {
+        let rr = call_api(mut app, "run_event", json_join([kv_str("id", id)]))
+        if !rr.connected {
+            app.editor.error = "Event saved, but cannot reach daemon to run it"
+        } else if !rr.ok {
+            app.editor.error = "Event saved, but run failed: ${rr.error}"
+        }
+    }
+    app.editor_open = false
+    app.editor.error = ""
+    app.screen = .Schedule
+    app.job_detail_open = false
+    note_ok(mut app, if run_after { "Event saved and run started" } else { "Event saved" })
+    load_screen(mut app)
+}
+
+fn open_event_editor_new(mut app: App) needs { http.Client } {
+    if app.categories.len() == 0u64 { load_categories(mut app) }
+    if app.plugins.len() == 0u64 { load_plugins(mut app) }
+    app.gen += 1u64
+    let cat = if find_category_index(app.categories, "general") is .Some(_) { "general" } else if app.categories.get_view(0u64) is .Some(c) { c.id.clone() } else { "general" }
+    let plugin = if find_plugin_index(app.plugins, "shell") is .Some(_) { "shell" } else if app.plugins.get_view(0u64) is .Some(p) { p.id.clone() } else { "shell" }
+    let params = default_params_from_plugin(app.plugins, plugin, true)
+    let script_lines: Vec<str> = []
+    if plugin == "shell" {
+        let def = plugin_script_default(app.plugins, plugin)
+        for ln in split_lines(def) { script_lines.push(ln.clone()) }
+    }
+    let timing_minutes: Vec<u64> = [0u64]
+    let timing_hours: Vec<u64> = [0u64]
+    let full = EventFull {
+        title: ""
+        enabled: true
+        category: cat
+        plugin: plugin.clone()
+        target: "local"
+        timezone: "UTC"
+        timing: Timing { present: true, minutes: timing_minutes, hours: timing_hours }
+        params: []
+        max_children: 1u64
+    }
+    app.editor = make_editor(app, move full)
+    app.editor.params = params
+    if plugin == "shell" {
+        if script_lines.len() == 0u64 { script_lines.push("") }
+        app.editor.script_lines = script_lines
+    }
+    app.editor.error = ""
+    app.editor_open = true
+    app.editor.category_menu_open = false
+    app.editor.plugin_menu_open = false
+    app.job_detail_open = false
+    app.screen = .EventEditor
+    app.banner = ""
+}
+
+fn open_event_editor_existing(mut app: App, id: str) needs { http.Client } {
+    if app.categories.len() == 0u64 { load_categories(mut app) }
+    if app.plugins.len() == 0u64 { load_plugins(mut app) }
+    let r = call_api(mut app, "get_event", json_join([kv_str("id", id)]))
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    match parse_event_body(r.body) {
+        .Ok(full) => {
+            app.gen += 1u64
+            app.editor = make_editor(app, move full)
+            app.editor.error = ""
+            app.editor_open = true
+            app.editor.category_menu_open = false
+            app.editor.plugin_menu_open = false
+            app.job_detail_open = false
+            app.screen = .EventEditor
+            app.banner = ""
+        }
+        .Err(e) => apply_parse_error(mut app, e),
+    }
+}
+
+fn switch_editor_plugin(mut app: App, plugin_id: str) {
+    app.editor.plugin = plugin_id.clone()
+    app.editor.params = default_params_from_plugin(app.plugins, plugin_id, true)
+    app.editor.script_lines = []
+    if plugin_id == "shell" {
+        let def = plugin_script_default(app.plugins, plugin_id)
+        for ln in split_lines(def) { app.editor.script_lines.push(ln.clone()) }
+        if app.editor.script_lines.len() == 0u64 { app.editor.script_lines.push("") }
+    }
+    app.editor.plugin_menu_open = false
+}
+
+fn apply_crontab_to_editor(mut app: App) {
+    let text = app.editor.crontab_text.clone()
+    match parse_crontab(text) {
+        .Some(ct) => {
+            app.editor.scheduled = true
+            app.editor.minutes_text = list_to_text(ct.minutes)
+            app.editor.hours_text = list_to_text(ct.hours)
+            app.editor.days_text = list_to_text(ct.days)
+            app.editor.months_text = list_to_text(ct.months)
+            app.editor.weekdays_text = list_to_text(ct.weekdays)
+            app.editor.years_text = ""
+            app.editor.error = ""
+        }
+        .None => {
+            app.editor.error = "Invalid crontab. Use 5 fields: minute hour day month weekday (e.g. 0 9 * * 1-5)."
+        }
+    }
+}
+
+// ---- category/plugin/key/settings actions ----
+
+fn open_new_category(mut app: App) {
+    app.gen += 1u64
+    app.cat_is_new = true
+    app.cat_form = CategoryForm { gen: app.gen, enabled: true, max_concurrent: "0" }
+    app.cat_form_open = true
+    app.banner = ""
+}
+
+fn open_edit_category(mut app: App, id: str) {
+    let i = find_category_index(app.categories, id)
+    if i is .None { return }
+    if app.categories.get_view(i ?? 0u64) is .Some(c) {
+        app.gen += 1u64
+        app.cat_is_new = false
+        app.cat_form = CategoryForm {
+            gen: app.gen
+            id: c.id.clone()
+            title: c.title.clone()
+            enabled: c.enabled
+            description: c.description.clone()
+            max_concurrent: "${c.max_concurrent}"
+            color: c.color.clone()
+            cpu_limit: "${c.cpu_limit}"
+            cpu_sustain: "${c.cpu_sustain}"
+            memory_limit: "${c.memory_limit}"
+            memory_sustain: "${c.memory_sustain}"
+            notify_success: c.notify_success.clone()
+            notify_fail: c.notify_fail.clone()
+            web_hook: c.web_hook.clone()
+        }
+        app.cat_form_open = true
+        app.banner = ""
+    }
+}
+
+fn save_category(mut app: App) needs { http.Client } {
+    let f = app.cat_form
+    if f.title.trim().len() == 0 {
+        app.cat_form.error = "Title is required"
+        return
+    }
+    let max_concurrent = u64_or(f.max_concurrent, 0u64)
+    let cpu_limit = u64_or(f.cpu_limit, 0u64)
+    let cpu_sustain = u64_or(f.cpu_sustain, 0u64)
+    let memory_limit = u64_or(f.memory_limit, 0u64)
+    let memory_sustain = u64_or(f.memory_sustain, 0u64)
+    let parts: Vec<str> = []
+    if !app.cat_is_new { parts.push(kv_str("id", f.id)) }
+    parts.push(kv_str("title", f.title.trim()))
+    parts.push(kv_bool("enabled", f.enabled))
+    parts.push(kv_str("description", f.description))
+    parts.push(kv_u64("max_concurrent", max_concurrent))
+    parts.push(kv_str("color", f.color.trim()))
+    parts.push(kv_u64("cpu_limit", cpu_limit))
+    parts.push(kv_u64("cpu_sustain", cpu_sustain))
+    parts.push(kv_u64("memory_limit", memory_limit))
+    parts.push(kv_u64("memory_sustain", memory_sustain))
+    parts.push(kv_str("notify_success", f.notify_success.trim()))
+    parts.push(kv_str("notify_fail", f.notify_fail.trim()))
+    parts.push(kv_str("web_hook", f.web_hook.trim()))
+    let endpoint = if app.cat_is_new { "create_category" } else { "update_category" }
+    let r = call_api(mut app, endpoint, json_join(parts))
+    if !r.connected {
+        app.cat_form.error = "Cannot reach daemon: ${app.conn_error}"
+        return
+    }
+    if !r.ok {
+        app.cat_form.error = r.error.clone()
+        return
+    }
+    app.cat_form_open = false
+    note_ok(mut app, "Category saved")
+    load_categories(mut app)
+}
+
+fn delete_category(mut app: App, id: str) needs { http.Client } {
+    let r = call_api(mut app, "delete_category", json_join([kv_str("id", id)]))
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    note_ok(mut app, "Category deleted")
+    load_categories(mut app)
+}
+
+fn make_param_edit(id: str, label: str, kind: str, value: str, menu: str, size: u64) -> ParamEdit {
+    ParamEdit {
+        id: id.clone()
+        label: label.clone()
+        kind: kind.clone()
+        value: value.clone()
+        menu: menu.clone()
+        size: "${size}"
+        extra: false
+    }
+}
+
+fn open_new_plugin(mut app: App) {
+    app.gen += 1u64
+    app.plugin_is_new = true
+    app.plugin_form = PluginForm { gen: app.gen, enabled: true }
+    app.plugin_form_open = true
+    app.banner = ""
+}
+
+fn open_edit_plugin(mut app: App, id: str) {
+    let i = find_plugin_index(app.plugins, id)
+    if i is .None { return }
+    if app.plugins.get_view(i ?? 0u64) is .Some(p) {
+        let params: Vec<ParamEdit> = []
+        let j: u64 = 0u64
+        while j < p.params.len() {
+            if p.params.get_view(j) is .Some(pi) { params.push(make_param_edit(pi.id.clone(), pi.label.clone(), pi.kind.clone(), pi.value.clone(), pi.menu.clone(), pi.size)) }
+            j += 1u64
+        }
+        app.gen += 1u64
+        app.plugin_is_new = false
+        app.plugin_form = PluginForm {
+            gen: app.gen
+            id: p.id.clone()
+            title: p.title.clone()
+            enabled: p.enabled
+            executable: p.executable.clone()
+            cwd: p.cwd.clone()
+            uid: p.uid.clone()
+            notes: p.notes.clone()
+            params: params
+        }
+        app.plugin_form_open = true
+        app.banner = ""
+    }
+}
+
+fn plugin_params_json(params: Vec<ParamEdit>) -> str {
+    let out = "["
+    let first = true
+    let i: u64 = 0u64
+    while i < params.len() {
+        if params.get_view(i) is .Some(p) {
+            if p.id.trim().len() > 0 || p.label.trim().len() > 0 || p.value.len() > 0 {
+                if !first { out.push(",") }
+                first = false
+                let kind = if p.kind.trim().len() > 0 { p.kind.trim() } else { "text" }
+                let parts: Vec<str> = []
+                parts.push(kv_str("id", p.id.trim()))
+                parts.push(kv_str("label", p.label))
+                parts.push(kv_str("type", kind))
+                parts.push(kv_str("value", p.value))
+                parts.push(kv_str("menu", p.menu))
+                parts.push(kv_u64("size", u64_or(p.size, 0u64)))
+                out.push(json_join(parts))
+            }
+        }
+        i += 1u64
+    }
+    out.push("]")
+    out
+}
+
+fn save_plugin(mut app: App) needs { http.Client } {
+    let f = app.plugin_form
+    if f.title.trim().len() == 0 {
+        app.plugin_form.error = "Title is required"
+        return
+    }
+    if f.executable.trim().len() == 0 {
+        app.plugin_form.error = "Executable is required"
+        return
+    }
+    let parts: Vec<str> = []
+    if !app.plugin_is_new {
+        parts.push(kv_str("id", f.id))
+    } else if f.id.trim().len() > 0 {
+        parts.push(kv_str("id", f.id.trim()))
+    }
+    parts.push(kv_str("title", f.title.trim()))
+    parts.push(kv_bool("enabled", f.enabled))
+    parts.push(kv_str("executable", f.executable.trim()))
+    parts.push(kv_raw("params", plugin_params_json(f.params)))
+    parts.push(kv_str("cwd", f.cwd.trim()))
+    parts.push(kv_str("uid", f.uid.trim()))
+    parts.push(kv_str("notes", f.notes))
+    let endpoint = if app.plugin_is_new { "create_plugin" } else { "update_plugin" }
+    let r = call_api(mut app, endpoint, json_join(parts))
+    if !r.connected {
+        app.plugin_form.error = "Cannot reach daemon: ${app.conn_error}"
+        return
+    }
+    if !r.ok {
+        app.plugin_form.error = r.error.clone()
+        return
+    }
+    app.plugin_form_open = false
+    note_ok(mut app, "Plugin saved")
+    load_plugins(mut app)
+}
+
+fn delete_plugin(mut app: App, id: str) needs { http.Client } {
+    let r = call_api(mut app, "delete_plugin", json_join([kv_str("id", id)]))
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    note_ok(mut app, "Plugin deleted")
+    load_plugins(mut app)
+}
+
+fn open_new_api_key(mut app: App) {
+    app.gen += 1u64
+    app.key_form = ApiKeyForm { gen: app.gen }
+    app.key_form_open = true
+    app.banner = ""
+}
+
+fn privileges_json(f: ApiKeyForm) -> str {
+    let parts: Vec<str> = []
+    parts.push(kv_bool("admin", f.admin))
+    parts.push(kv_bool("create_events", f.create_events))
+    parts.push(kv_bool("edit_events", f.edit_events))
+    parts.push(kv_bool("delete_events", f.delete_events))
+    parts.push(kv_bool("run_events", f.run_events))
+    parts.push(kv_bool("abort_events", f.abort_events))
+    parts.push(kv_bool("state_update", f.state_update))
+    parts.push(kv_bool("job_read_only", f.job_read_only))
+    json_join(parts)
+}
+
+fn save_api_key(mut app: App) needs { http.Client } {
+    let f = app.key_form
+    if f.title.trim().len() == 0 {
+        app.key_form.error = "Title is required"
+        return
+    }
+    let parts: Vec<str> = []
+    parts.push(kv_str("title", f.title.trim()))
+    parts.push(kv_str("description", f.description))
+    parts.push(kv_bool("enabled", f.enabled))
+    parts.push(kv_raw("privileges", privileges_json(f)))
+    let r = call_api(mut app, "create_api_key", json_join(parts))
+    if !r.connected {
+        app.key_form.error = "Cannot reach daemon: ${app.conn_error}"
+        return
+    }
+    if !r.ok {
+        app.key_form.error = r.error.clone()
+        return
+    }
+    app.new_api_key = extract_key(r.body)
+    app.key_form_open = false
+    note_ok(mut app, "API key created")
+    load_api_keys(mut app)
+}
+
+fn toggle_api_key(mut app: App, id: str) needs { http.Client } {
+    let new_enabled = true
+    let i: u64 = 0u64
+    let found = false
+    while i < app.api_keys.len() {
+        if app.api_keys.get_view(i) is .Some(k) {
+            if k.key == id {
+                new_enabled = !k.enabled
+                found = true
+                break
+            }
+        }
+        i += 1u64
+    }
+    if !found { return }
+    let body = json_join([kv_str("id", id), kv_bool("enabled", new_enabled)])
+    let r = call_api(mut app, "update_api_key", body)
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    load_api_keys(mut app)
+}
+
+fn delete_api_key(mut app: App, id: str) needs { http.Client } {
+    let r = call_api(mut app, "delete_api_key", json_join([kv_str("id", id)]))
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    if app.new_api_key == id { app.new_api_key = "" }
+    note_ok(mut app, "API key deleted")
+    load_api_keys(mut app)
+}
+
+fn save_settings(mut app: App) needs { http.Client } {
+    let f = app.settings
+    let parts: Vec<str> = []
+    parts.push(kv_str("smtp_hostname", f.smtp_hostname.trim()))
+    parts.push(kv_u64("smtp_port", u64_or(f.smtp_port, 0u64)))
+    parts.push(kv_str("smtp_user", f.smtp_user.trim()))
+    if f.smtp_pass.len() > 0 {
+        parts.push(kv_str("smtp_pass", f.smtp_pass))
+    }
+    parts.push(kv_bool("smtp_tls", f.smtp_tls))
+    parts.push(kv_str("email_from", f.email_from.trim()))
+    parts.push(kv_str("base_app_url", f.base_app_url.trim()))
+    parts.push(kv_str("universal_web_hook", f.universal_web_hook.trim()))
+    parts.push(kv_u64("max_jobs", u64_or(f.max_jobs, 0u64)))
+    parts.push(kv_u64("list_row_max", u64_or(f.list_row_max, 0u64)))
+    parts.push(kv_u64("job_data_expire_days", u64_or(f.job_data_expire_days, 0u64)))
+    parts.push(kv_u64("default_timeout", u64_or(f.default_timeout, 0u64)))
+    let r = call_api(mut app, "update_settings", json_join(parts))
+    if !r.connected { return }
+    if !r.ok { note_error(mut app, r.error); return }
+    note_ok(mut app, "Settings saved")
+    load_settings(mut app)
+}
+
+// ---- update ----
+
+pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http.Client } {
+    match move msg {
+        .Nav(screen) => {
+            app.screen = screen
+            app.job_detail_open = false
+            app.editor_open = false
+            app.banner = ""
+            load_master(mut app)
+            load_screen(mut app)
+        }
+        .Refresh => {
+            app.banner = ""
+            load_status(mut app)
+            load_master(mut app)
+            if app.job_detail_open && app.selected_job.id.len() > 0 {
+                let id = app.selected_job.id.clone()
+                refresh_job_detail(mut app, id)
+            } else {
+                load_screen(mut app)
+            }
+        }
+        .Retry => {
+            app.banner = ""
+            boot(mut app)
+        }
+        .Tick => {
+            load_status(mut app)
+            load_master(mut app)
+            if app.job_detail_open && app.selected_job.id.len() > 0 {
+                let id = app.selected_job.id.clone()
+                refresh_job_detail(mut app, id)
+            } else if app.screen is .EventEditor {
+                ()
+            } else if app.screen is .EventStats {
+                if app.stats_event_id.len() > 0 && !app.job_detail_open {
+                    let id = app.stats_event_id.clone()
+                    load_event_stats(mut app, id)
+                }
+            } else if app.screen is .Settings {
+                ()
+            } else {
+                load_screen(mut app)
+            }
+        }
+        .DismissBanner => { app.banner = "" }
+        .ToggleMaster => {
+            let target = !app.master_enabled
+            let body = json_join([kv_u64("enabled", if target { 1u64 } else { 0u64 })])
+            let r = call_api(mut app, "update_master_state", body)
+            if !r.connected { return }
+            if !r.ok { note_error(mut app, r.error); return }
+            app.master_enabled = target
+            app.master_loaded = true
+            note_ok(mut app, if target { "Scheduler enabled" } else { "Scheduler paused" })
+        }
+        .OpenJob { id } => { open_job(mut app, id) }
+        .CloseJobDetail => { app.job_detail_open = false }
+        .AbortJob { id } => { abort_job(mut app, id) }
+        .FlushQueue => {
+            let r = call_api(mut app, "flush_queue", "{}")
+            if !r.connected { return }
+            if !r.ok { note_error(mut app, r.error); return }
+            note_ok(mut app, "Queue flushed")
+            load_screen(mut app)
+        }
+        .JobsTab(tab) => {
+            app.jobs_tab = tab
+            app.job_detail_open = false
+            load_jobs(mut app)
+        }
+        .ClearJobsFilter => {
+            app.jobs_filter_event = ""
+            app.jobs_filter_title = ""
+            app.jobs_tab = .Completed
+            load_jobs(mut app)
+        }
+        .NewEvent => { open_event_editor_new(mut app) }
+        .EditEvent { id } => { open_event_editor_existing(mut app, id) }
+        .RunEvent { id } => {
+            let r = call_api(mut app, "run_event", json_join([kv_str("id", id)]))
+            if !r.connected { return }
+            if !r.ok { note_error(mut app, r.error); return }
+            let ids = extract_ids_text(r.body)
+            if ids.len() > 0 { note_ok(mut app, "Started job ${ids}") }
+            else { note_ok(mut app, "Event queued") }
+        }
+        .EventHistory { id, title } => {
+            app.jobs_filter_event = id
+            app.jobs_filter_title = title
+            app.jobs_tab = .Completed
+            app.screen = .Jobs
+            app.job_detail_open = false
+            app.banner = ""
+            load_jobs(mut app)
+        }
+        .EventStats { id } => {
+            app.stats_event_id = id.clone()
+            app.screen = .EventStats
+            app.job_detail_open = false
+            app.banner = ""
+            load_event_stats(mut app, id)
+        }
+        .CloseStats => {
+            app.screen = .Schedule
+            app.job_detail_open = false
+            app.banner = ""
+            load_screen(mut app)
+        }
+        .DeleteEvent { id } => {
+            if app.pending_delete_event == id {
+                let r = call_api(mut app, "delete_event", json_join([kv_str("id", id)]))
+                if !r.connected { return }
+                app.pending_delete_event = ""
+                if !r.ok { note_error(mut app, r.error); return }
+                note_ok(mut app, "Event deleted")
+                load_events(mut app)
+            } else {
+                app.pending_delete_event = id
+            }
+        }
+        .ToggleEvent { id } => {
+            let idx = find_event_index(app.events, id)
+            if idx is .None { return }
+            let cur_enabled = app.events.get_view(idx ?? 0u64) is .Some(e) && e.enabled
+            let target = !cur_enabled
+            let body = json_join([kv_str("id", id), kv_bool("enabled", target)])
+            let r = call_api(mut app, "update_event", body)
+            if !r.connected { return }
+            if !r.ok { note_error(mut app, r.error); return }
+            let i = idx ?? 0u64
+            if i < app.events.len() { app.events[i].enabled = target }
+        }
+        .EditorTitle(text) => { app.editor.title = text }
+        .EditorTimezone(text) => { app.editor.timezone = text }
+        .EditorToggleEnabled => { app.editor.enabled = !app.editor.enabled }
+        .EditorToggleScheduled => {
+            app.editor.scheduled = !app.editor.scheduled
+            if app.editor.scheduled {
+                if app.editor.minutes_text.len() == 0 && app.editor.hours_text.len() == 0 {
+                    app.editor.minutes_text = "0"
+                }
+            }
+        }
+        .ToggleEditorCategoryMenu => {
+            app.editor.category_menu_open = !app.editor.category_menu_open
+            app.editor.plugin_menu_open = false
+        }
+        .PickEditorCategory(ix) => {
+            if app.categories.get_view(ix) is .Some(c) {
+                app.editor.category = c.id.clone()
+            }
+            app.editor.category_menu_open = false
+        }
+        .ToggleEditorPluginMenu => {
+            app.editor.plugin_menu_open = !app.editor.plugin_menu_open
+            app.editor.category_menu_open = false
+        }
+        .PickEditorPlugin(ix) => {
+            if app.plugins.get_view(ix) is .Some(p) {
+                let pid = p.id.clone()
+                switch_editor_plugin(mut app, pid)
+            } else {
+                app.editor.plugin_menu_open = false
+            }
+        }
+        .EditorTiming { field, text } => {
+            match field {
+                .Minutes => app.editor.minutes_text = text
+                .Hours => app.editor.hours_text = text
+                .Days => app.editor.days_text = text
+                .Weekdays => app.editor.weekdays_text = text
+                .Months => app.editor.months_text = text
+                .Years => app.editor.years_text = text
+            }
+        }
+        .EditorCrontab(text) => { app.editor.crontab_text = text }
+        .ApplyCrontab => { apply_crontab_to_editor(mut app) }
+        .EditorScriptLine { index, text } => {
+            if index < app.editor.script_lines.len() { app.editor.script_lines[index] = text }
+        }
+        .ScriptLineAdd => { app.editor.script_lines.push("") }
+        .ScriptLineRemove { index } => {
+            if index < app.editor.script_lines.len() && app.editor.script_lines.len() > 1u64 {
+                try { let _ = app.editor.script_lines.remove(index)? } catch { std.NotFound { .. } => () }
+            }
+        }
+        .EditorParamValue { index, text } => {
+            if index < app.editor.params.len() { app.editor.params[index].value = text }
+        }
+        .EditorParamKey { index, text } => {
+            if index < app.editor.params.len() { app.editor.params[index].id = text }
+        }
+        .EditorParamToggle { index } => {
+            if index < app.editor.params.len() {
+                let cur = app.editor.params[index].value
+                app.editor.params[index].value = if cur == "true" || cur == "1" { "false" } else { "true" }
+            }
+        }
+        .EditorParamRemove { index } => {
+            if index < app.editor.params.len() {
+                try { let _ = app.editor.params.remove(index)? } catch { std.NotFound { .. } => () }
+            }
+        }
+        .EditorParamAdd => {
+            app.editor.params.push(ParamEdit { id: "", label: "", kind: "text", value: "", menu: "", size: "0", extra: true })
+        }
+        .EditorNum { field, text } => {
+            match field {
+                .MaxChildren => app.editor.max_children = text
+                .Timeout => app.editor.timeout = text
+                .Retries => app.editor.retries = text
+                .RetryDelay => app.editor.retry_delay = text
+                .QueueMax => app.editor.queue_max = text
+                .CpuLimit => app.editor.cpu_limit = text
+                .CpuSustain => app.editor.cpu_sustain = text
+                .MemoryLimit => app.editor.memory_limit = text
+                .MemorySustain => app.editor.memory_sustain = text
+                .LogMaxSize => app.editor.log_max_size = text
+            }
+        }
+        .EditorFlag { flag, value } => {
+            match flag {
+                .Queue => app.editor.queue = value
+                .CatchUp => app.editor.catch_up = value
+                .Detached => app.editor.detached = value
+                .ChainDisabled => app.editor.chain_disabled = value
+            }
+        }
+        .EditorToggleFlag { flag } => {
+            match flag {
+                .Queue => app.editor.queue = !app.editor.queue
+                .CatchUp => app.editor.catch_up = !app.editor.catch_up
+                .Detached => app.editor.detached = !app.editor.detached
+                .ChainDisabled => app.editor.chain_disabled = !app.editor.chain_disabled
+            }
+        }
+        .EditorText { field, text } => {
+            match field {
+                .Chain => app.editor.chain = text
+                .ChainError => app.editor.chain_error = text
+                .WebHook => app.editor.web_hook = text
+                .NotifySuccess => app.editor.notify_success = text
+                .NotifyFail => app.editor.notify_fail = text
+                .Notes => app.editor.notes = text
+            }
+        }
+        .EditorSave => { save_editor(mut app, false) }
+        .EditorRunNow => { save_editor(mut app, true) }
+        .EditorCancel => {
+            app.editor_open = false
+            app.editor.error = ""
+            app.screen = .Schedule
+            app.job_detail_open = false
+            load_screen(mut app)
+        }
+        .NewCategory => { open_new_category(mut app) }
+        .EditCategory { id } => { open_edit_category(mut app, id) }
+        .DeleteCategory { id } => { delete_category(mut app, id) }
+        .CatFieldEdit { field, text } => {
+            match field {
+                .Title => app.cat_form.title = text
+                .Description => app.cat_form.description = text
+                .MaxConcurrent => app.cat_form.max_concurrent = text
+                .Color => app.cat_form.color = text
+                .CpuLimit => app.cat_form.cpu_limit = text
+                .CpuSustain => app.cat_form.cpu_sustain = text
+                .MemoryLimit => app.cat_form.memory_limit = text
+                .MemorySustain => app.cat_form.memory_sustain = text
+                .NotifySuccess => app.cat_form.notify_success = text
+                .NotifyFail => app.cat_form.notify_fail = text
+                .WebHook => app.cat_form.web_hook = text
+            }
+        }
+        .CatToggleEnabled => { app.cat_form.enabled = !app.cat_form.enabled }
+        .CatSave => { save_category(mut app) }
+        .CatCancel => {
+            app.cat_form_open = false
+            app.cat_form.error = ""
+        }
+        .NewPlugin => { open_new_plugin(mut app) }
+        .EditPlugin { id } => { open_edit_plugin(mut app, id) }
+        .DeletePlugin { id } => { delete_plugin(mut app, id) }
+        .PluginFieldEdit { field, text } => {
+            match field {
+                .Id => app.plugin_form.id = text
+                .Title => app.plugin_form.title = text
+                .Executable => app.plugin_form.executable = text
+                .Cwd => app.plugin_form.cwd = text
+                .Uid => app.plugin_form.uid = text
+                .Notes => app.plugin_form.notes = text
+            }
+        }
+        .PluginToggleEnabled => { app.plugin_form.enabled = !app.plugin_form.enabled }
+        .PluginParamAdd => {
+            app.plugin_form.params.push(ParamEdit { id: "", label: "", kind: "text", value: "", menu: "", size: "0", extra: false })
+        }
+        .PluginParamRemove { index } => {
+            if index < app.plugin_form.params.len() {
+                try { let _ = app.plugin_form.params.remove(index)? } catch { std.NotFound { .. } => () }
+            }
+        }
+        .PluginParamEdit { index, field, text } => {
+            if index < app.plugin_form.params.len() {
+                match field {
+                    .Id => app.plugin_form.params[index].id = text
+                    .Label => app.plugin_form.params[index].label = text
+                    .Kind => app.plugin_form.params[index].kind = text
+                    .Value => app.plugin_form.params[index].value = text
+                    .Menu => app.plugin_form.params[index].menu = text
+                    .Size => app.plugin_form.params[index].size = text
+                }
+            }
+        }
+        .PluginSave => { save_plugin(mut app) }
+        .PluginCancel => {
+            app.plugin_form_open = false
+            app.plugin_form.error = ""
+        }
+        .ActivityPrev => {
+            if app.activity_offset >= 50u64 {
+                app.activity_offset -= 50u64
+            } else {
+                app.activity_offset = 0u64
+            }
+            load_activity(mut app)
+        }
+        .ActivityNext => {
+            if app.activity_has_more {
+                app.activity_offset += 50u64
+                load_activity(mut app)
+            }
+        }
+        .NewApiKey => { open_new_api_key(mut app) }
+        .ApiKeyTitle(text) => { app.key_form.title = text }
+        .ApiKeyDescription(text) => { app.key_form.description = text }
+        .ApiKeyToggleEnabled => { app.key_form.enabled = !app.key_form.enabled }
+        .ApiKeyToggleAdmin => { app.key_form.admin = !app.key_form.admin }
+        .ApiKeyTogglePriv { which } => {
+            match which {
+                .Admin => app.key_form.admin = !app.key_form.admin
+                .CreateEvents => app.key_form.create_events = !app.key_form.create_events
+                .EditEvents => app.key_form.edit_events = !app.key_form.edit_events
+                .DeleteEvents => app.key_form.delete_events = !app.key_form.delete_events
+                .RunEvents => app.key_form.run_events = !app.key_form.run_events
+                .AbortEvents => app.key_form.abort_events = !app.key_form.abort_events
+                .StateUpdate => app.key_form.state_update = !app.key_form.state_update
+                .JobReadOnly => app.key_form.job_read_only = !app.key_form.job_read_only
+            }
+        }
+        .ApiKeySave => { save_api_key(mut app) }
+        .ApiKeyCancel => {
+            app.key_form_open = false
+            app.key_form.error = ""
+        }
+        .ApiKeyToggle { id } => { toggle_api_key(mut app, id) }
+        .ApiKeyDelete { id } => { delete_api_key(mut app, id) }
+        .DismissNewKey => { app.new_api_key = "" }
+        .SettingsEdit { field, text } => {
+            match field {
+                .SmtpHostname => app.settings.smtp_hostname = text
+                .SmtpPort => app.settings.smtp_port = text
+                .SmtpUser => app.settings.smtp_user = text
+                .SmtpPass => app.settings.smtp_pass = text
+                .EmailFrom => app.settings.email_from = text
+                .BaseAppUrl => app.settings.base_app_url = text
+                .UniversalWebHook => app.settings.universal_web_hook = text
+                .MaxJobs => app.settings.max_jobs = text
+                .ListRowMax => app.settings.list_row_max = text
+                .JobDataExpireDays => app.settings.job_data_expire_days = text
+                .DefaultTimeout => app.settings.default_timeout = text
+            }
+        }
+        .SettingsToggleTls => { app.settings.smtp_tls = !app.settings.smtp_tls }
+        .SettingsSave => { save_settings(mut app) }
+    }
+}
