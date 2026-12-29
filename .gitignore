@@ -1,0 +1,13 @@
+.blood/
+build/
+dist/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+__pycache__/
+*.pyc
+.DS_Store

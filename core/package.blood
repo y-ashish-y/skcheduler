@@ -1,0 +1,7 @@
+Package {
+    name: "skcheduler.core"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+    ]
+}
