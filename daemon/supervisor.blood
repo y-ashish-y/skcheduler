@@ -1,0 +1,333 @@
+namespace skcheduler.daemon
+
+// Tick supervisor. Linear IoChild handles live in a tick-owned linear Vec<Active> (never in the
+// shared mutex state); every tick reads pipes without blocking, applies the plugin protocol,
+// enforces timeout/abort/log limits, reaps exited children, and launches pending/queued jobs.
+
+pub struct Active {
+    pub id: str
+    pub job: Job
+    pub child: std.sys.IoChild
+    pub outbuf: std.bytes.Bytes
+    pub errbuf: std.bytes.Bytes
+    pub plugin_complete: bool
+}
+
+pub fn active_new(job: Job, move child: std.sys.IoChild) -> Active {
+    Active {
+        id: job.id.clone(),
+        job: job.clone(),
+        child: child,
+        outbuf: std.bytes.Bytes.new(),
+        errbuf: std.bytes.Bytes.new(),
+        plugin_complete: false,
+    }
+}
+
+fn find_byte(raw: [u8], from: u64, needle: u8) -> Option<u64> {
+    let i = from
+    while i < raw.len() {
+        if raw[i] == needle { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+// Non-blocking read of both pipes. All bytes are appended to the job log; complete stdout lines
+// go through the JSON protocol (or shell "NN%" shorthand) parser.
+pub fn pump_active(mut a: Active, shell_builtin: bool) needs { std.sys.Process, std.sys.Fs } {
+    let budget: u64 = 262_144
+    let read: u64 = 0
+    while read < budget {
+        let chunk = std.bytes.Bytes.new()
+        let got: u64 = try {
+            std.sys.IoChild.read_stdout_within(mut a.child, mut chunk, 0u64)?
+        } catch {
+            _ => 0u64,
+        }
+        if got == 0u64 { break }
+        log_append_bytes(a.job.log_file.clone(), chunk.view_of())
+        a.outbuf.push_bytes(chunk.view_of())
+        read += got
+    }
+    let read_err: u64 = 0
+    while read_err < budget {
+        let chunk = std.bytes.Bytes.new()
+        let got: u64 = try {
+            std.sys.IoChild.read_stderr_within(mut a.child, mut chunk, 0u64)?
+        } catch {
+            _ => 0u64,
+        }
+        if got == 0u64 { break }
+        log_append_bytes(a.job.log_file.clone(), chunk.view_of())
+        read_err += got
+    }
+    // Process complete stdout lines; leave any partial trailing line for the next pump.
+    let mut_consumed: u64 = 0
+    let buf = a.outbuf.clone()
+    let raw = buf.view_of()
+    let mut_start: u64 = 0
+    while mut_start < raw.len() {
+        let nl = match find_byte(raw, mut_start, 10u8) {
+            .Some(p) => p,
+            .None => break,
+        }
+        let line_opt: Option<str> = try {
+            Option.Some(a.outbuf.to_str_range(mut_start, nl)?)
+        } catch {
+            _ => Option.None,
+        }
+        if line_opt is .Some(line) {
+            let done = apply_stdout_line(mut a.job, line.clone(), shell_builtin)
+            if done { a.plugin_complete = true }
+            log_append_text(a.job.log_file.clone(), "") // keep helper referenced; line is already in the raw log
+        }
+        mut_start = nl + 1u64
+        mut_consumed = mut_start
+    }
+    if mut_consumed > 0u64 { a.outbuf.consume(mut_consumed) }
+    // Guard against a plugin that writes an unbounded line with no newline.
+    if a.outbuf.len() > 1_048_576u64 { a.outbuf.clear() }
+}
+
+// Attempts to launch one admitted job. Returns true when the process started (and is now owned
+// by `running`), false when preparation/spawn failed (the job is recorded as failed).
+pub fn try_launch_job(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>, job_in: Job, now_f: f64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, sql.Db } {
+    let plan = match build_launch_plan(store, job_in.clone(), now_f) {
+        .Ok(p) => p,
+        .Err(reason) => {
+            let _ = fail_launch(store, job_in.clone(), reason, now_f)
+            return false
+        },
+    }
+    let cmd: std.sys.Command = std.sys.command(plan.program.clone())
+    let ai: u64 = 0
+    while ai < plan.args.len() {
+        std.sys.arg(mut cmd, plan.args[ai].clone())
+        ai += 1
+    }
+    if plan.cwd.len() > 0 { std.sys.in_dir(mut cmd, plan.cwd.clone()) }
+    cmd.env = .Some(plan.env.clone())
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions.piped()
+    opts.own_group = true
+    let spawned: Option<std.sys.IoChild> = try {
+        Option.Some(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        _ => Option.None,
+    }
+    match move spawned {
+        .Some(child) => {
+            let job = plan.job.clone()
+            job.pid = std.sys.IoChild.pid(child).to_u64()
+            let json_in = job_input_json(job.clone())
+            let wrote: bool = try {
+                std.sys.IoChild.write_all(mut child, std.bytes.of_str("${json_in}\n"))?
+                true
+            } catch {
+                _ => false,
+            }
+            let mut_child = move child
+            std.sys.IoChild.close_stdin(mut mut_child)
+            let _ = wrote
+            register_active(store, job.clone())
+            // job_start webhook, if configured.
+            let settings = state_settings(store)
+            let hook = if job.web_hook.len() > 0 { job.web_hook.clone() } else { settings.universal_web_hook.clone() }
+            if hook.len() > 0 { send_webhook(hook, job.clone(), "job_start".clone(), settings.base_app_url.clone()) }
+            running.push_linear(active_new(job, move mut_child))
+            true
+        },
+        .None => {
+            let _ = fail_launch(store, job_in.clone(), "Failed to spawn plugin process", now_f)
+            false
+        },
+    }
+}
+
+// The JSON document piped to plugin stdin (one compact line).
+pub fn job_input_json(job: Job) -> str {
+    let o = std.json.object()
+    o.push("id", jstrv(job.id))
+    o.push("hostname", jstrv(job.hostname))
+    o.push("command", jstrv(job.command))
+    o.push("event", jstrv(job.event))
+    o.push("now", ji64v(job.now))
+    o.push("log_file", jstrv(job.log_file))
+    o.push("params", job.params.clone())
+    o.push("event_title", jstrv(job.event_title))
+    o.push("plugin", jstrv(job.plugin))
+    o.push("plugin_title", jstrv(job.plugin_title))
+    o.push("category", jstrv(job.category))
+    o.push("category_title", jstrv(job.category_title))
+    o.push("timeout", ju64v(job.timeout))
+    o.push("retries", ju64v(job.retries))
+    o.push("retry_delay", ju64v(job.retry_delay))
+    o.push("catch_up", .Bool { value: job.catch_up })
+    o.push("detached", .Bool { value: job.detached })
+    o.push("multiplex", .Bool { value: job.multiplex })
+    o.push("chain", jstrv(job.chain))
+    o.push("chain_error", jstrv(job.chain_error))
+    o.push("web_hook", jstrv(job.web_hook))
+    o.push("notes", jstrv(job.notes))
+    o.push("source", jstrv(job.source))
+    o.push("timezone", jstrv(job.timezone))
+    o.finish().encode()
+}
+
+pub fn tick_step(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, sql.Db } {
+    let now_f = now_secs_f()
+    let wall_ms = now_ms()
+    // Snapshot which active jobs have been asked to abort (set by abort_job in the API thread).
+    let aborting: Vec<str> = Shared.with_mutex(store, |mut s: SharedState| -> Vec<str> {
+        let out: Vec<str> = []
+        for j in s.active { if j.status == "aborting" { out.push(j.id.clone()) } }
+        out
+    })
+
+    // 1. Poll running attempts.
+    let n: u64 = running.len_linear()
+    let checked: u64 = 0
+    while checked < n {
+        let a: Active = running.pop_linear() ?? break
+        let shell_builtin: bool = Shared.with_mutex(store, |mut s: SharedState| -> bool {
+            match state_find_plugin(s, a.job.plugin) { .Some(i) => s.plugins[i].executable == "builtin:shell", .None => false }
+        })
+        pump_active(mut a, shell_builtin)
+        a.job.elapsed = if a.job.time_start > 0.0 && now_f > a.job.time_start { now_f - a.job.time_start } else { 0.0 }
+        let abort_req = aborting.contains(a.id.clone())
+        let over_timeout = a.job.timeout > 0 && a.job.elapsed >= a.job.timeout.to_f64()
+        let over_log = a.job.log_max_size > 0 && file_size(a.job.log_file.clone()) > a.job.log_max_size
+        // Non-blocking exit check.
+        let exited: Option<std.sys.Exit> = try {
+            std.sys.IoChild.try_wait(mut a.child)?
+        } catch {
+            _ => Option.Some(std.sys.Exit.Unknown),
+        }
+        if abort_req || over_timeout || over_log {
+            std.sys.IoChild.abort(move a.child)
+            // One last pump cannot read a closed handle; finalize from what we have.
+            a.job.log_file_size = file_size(a.job.log_file.clone())
+            if !a.plugin_complete {
+                a.job.code = 999i64
+                a.job.description = if over_timeout { "Job exceeded timeout".clone() } else if over_log { "Job exceeded log size limit".clone() } else { "Job aborted by user".clone() }
+            }
+            let _ = finalize_attempt(store, a.job.clone(), abort_req || over_log, over_timeout, now_f)
+        } else if exited is .Some(ex) {
+            let exit: std.sys.Exit = try {
+                std.sys.IoChild.close_exit(move a.child)?
+            } catch {
+                _ => ex,
+            }
+            if !a.plugin_complete {
+                match exit {
+                    std.sys.Exit.Code { code } => {
+                        a.job.code = code.to_i64()
+                    },
+                    std.sys.Exit.Signal { number } => {
+                        a.job.code = 999i64
+                        a.job.description = "Plugin terminated by signal ${number}".clone()
+                    },
+                    std.sys.Exit.Unknown => {
+                        a.job.code = 999i64
+                        a.job.description = "Plugin exit status unknown".clone()
+                    },
+                }
+            }
+            let _ = finalize_attempt(store, a.job.clone(), false, false, now_f)
+        } else {
+            // Still running: publish metadata for the API and keep the handle.
+            sync_active(store, a.job.clone())
+            running.push_linear(a)
+        }
+        checked += 1
+    }
+
+    // 2. Launch queued jobs in FIFO order while capacity allows.
+    let taken_q: Vec<Job> = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> {
+        std.mem.replace(mut s.queue, Vec.new<Job>())
+    })
+    let still_q: Vec<Job> = []
+    for qi in 0..taken_q.len() {
+        let job = taken_q[qi].clone()
+        let allowed: bool = Shared.with_mutex(store, |mut s: SharedState| -> bool {
+            match state_event_index(s, job.event) {
+                .Some(ei) => {
+                    let e = s.events[ei].clone()
+                    let c = match state_find_category(s, e.category) { .Some(ci) => s.categories[ci].clone(), .None => return false }
+                    let p = match state_find_plugin(s, e.plugin) { .Some(pi) => s.plugins[pi].clone(), .None => return false }
+                    p.enabled && c.enabled && state_can_start(s, e.clone(), c.clone(), s.settings.max_jobs)
+                },
+                .None => false,
+            }
+        })
+        if allowed {
+            let _ = try_launch_job(store, mut running, job, now_f)
+        } else {
+            still_q.push(job.clone())
+        }
+    }
+
+    // 3. Admit pending jobs: launch, queue (event.queue / catch_up / queued status), or fail.
+    let taken_p: Vec<Job> = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> {
+        std.mem.replace(mut s.pending, Vec.new<Job>())
+    })
+    let still_p: Vec<Job> = []
+    let new_q: Vec<Job> = []
+    for pi in 0..taken_p.len() {
+        let job = taken_p[pi].clone()
+        if job.next_attempt_at > now_f {
+            still_p.push(job.clone())
+            continue
+        }
+        let decision: str = Shared.with_mutex(store, |mut s: SharedState| -> str {
+            match state_event_index(s, job.event) {
+                .Some(ei) => {
+                    let e = s.events[ei].clone()
+                    let c = match state_find_category(s, e.category) { .Some(ci) => s.categories[ci].clone(), .None => return "fail".clone() }
+                    let p = match state_find_plugin(s, e.plugin) { .Some(pi) => s.plugins[pi].clone(), .None => return "fail".clone() }
+                    if !p.enabled || !c.enabled { return "fail".clone() }
+                    if state_can_start(s, e.clone(), c.clone(), s.settings.max_jobs) { return "launch".clone() }
+                    if job.queue || job.catch_up || job.status == "queued" { return "queue".clone() }
+                    "fail".clone()
+                },
+                .None => "fail".clone(),
+            }
+        })
+        if decision == "launch" {
+            let launched = try_launch_job(store, mut running, job.clone(), now_f)
+            if !launched {
+                // try_launch_job already recorded the launch failure in history.
+            }
+        } else if decision == "queue" {
+            let qj = job.clone()
+            qj.status = "queued".clone()
+            new_q.push(qj)
+        } else {
+            let _ = fail_launch(store, job.clone(), "Could not launch job: target unavailable, plugin/category disabled, or concurrency limit reached", now_f)
+        }
+    }
+    Shared.with_mutex(store, |mut s: SharedState| {
+        let mut_q: Vec<Job> = []
+        for j in still_q { mut_q.push(j.clone()) }
+        for j in new_q { mut_q.push(j.clone()) }
+        // If the queue was already replaced by something? Single-threaded: only this tick writes queue here.
+        for j in s.queue { mut_q.push(j.clone()) }
+        s.queue = mut_q
+        let mut_p: Vec<Job> = []
+        for j in still_p { mut_p.push(j.clone()) }
+        for j in s.pending { mut_p.push(j.clone()) }
+        s.pending = mut_p
+    })
+
+    // 4. Minute scheduler pass.
+    let cur_min = floor_minute(wall_ms.to_i64() / 1000)
+    let last_min = Shared.with_mutex(store, |mut s: SharedState| -> i64 { s.last_minute })
+    if cur_min > last_min {
+        let _ = scheduler_pass(store, cur_min)
+        Shared.with_mutex(store, |mut s: SharedState| {
+            if cur_min > s.last_minute { s.last_minute = cur_min }
+        })
+    }
+    Shared.with_mutex(store, |mut s: SharedState| { s.last_tick_ms = wall_ms })
+    true
+}

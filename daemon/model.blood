@@ -1,0 +1,367 @@
+namespace skcheduler.daemon
+
+// Domain records serialized to SQLite as JSON and returned from the API. Field names follow
+// Cronicle v1. Patches use Option fields so omitted fields mean "leave unchanged".
+
+@derive(std.Json)
+pub struct Event {
+    pub id: str = ""
+    pub title: str = ""
+    pub enabled: bool = true
+    pub category: str = "general"
+    pub plugin: str = "shell"
+    pub target: str = "local"
+    pub timing: std.json.Value = .Null
+    pub timezone: str = "UTC"
+    pub params: std.json.Value = .Null
+    pub algo: str = "random"
+    pub multiplex: bool = false
+    pub stagger: u64 = 0
+    pub catch_up: bool = false
+    pub detached: bool = false
+    pub queue: bool = false
+    pub queue_max: u64 = 0
+    pub chain: str = ""
+    pub chain_error: str = ""
+    pub chain_disabled: bool = false
+    pub max_children: u64 = 1
+    pub timeout: u64 = 0
+    pub retries: u64 = 0
+    pub retry_delay: u64 = 0
+    pub cpu_limit: u64 = 0
+    pub cpu_sustain: u64 = 0
+    pub memory_limit: u64 = 0
+    pub memory_sustain: u64 = 0
+    pub log_max_size: u64 = 0
+    pub notify_success: str = ""
+    pub notify_fail: str = ""
+    pub web_hook: str = ""
+    pub notes: str = ""
+    pub created: u64 = 0
+    pub modified: u64 = 0
+    pub username: str = "admin"
+    pub api_key_id: str = ""
+    pub api_title: str = ""
+}
+
+@derive(std.Json)
+pub struct EventPatch {
+    pub title: Option<str> = .None
+    pub enabled: Option<bool> = .None
+    pub category: Option<str> = .None
+    pub plugin: Option<str> = .None
+    pub target: Option<str> = .None
+    pub timing: Option<std.json.Value> = .None
+    pub timezone: Option<str> = .None
+    pub params: Option<std.json.Value> = .None
+    pub algo: Option<str> = .None
+    pub multiplex: Option<bool> = .None
+    pub stagger: Option<u64> = .None
+    pub catch_up: Option<bool> = .None
+    pub detached: Option<bool> = .None
+    pub queue: Option<bool> = .None
+    pub queue_max: Option<u64> = .None
+    pub chain: Option<str> = .None
+    pub chain_error: Option<str> = .None
+    pub chain_disabled: Option<bool> = .None
+    pub max_children: Option<u64> = .None
+    pub timeout: Option<u64> = .None
+    pub retries: Option<u64> = .None
+    pub retry_delay: Option<u64> = .None
+    pub cpu_limit: Option<u64> = .None
+    pub cpu_sustain: Option<u64> = .None
+    pub memory_limit: Option<u64> = .None
+    pub memory_sustain: Option<u64> = .None
+    pub log_max_size: Option<u64> = .None
+    pub notify_success: Option<str> = .None
+    pub notify_fail: Option<str> = .None
+    pub web_hook: Option<str> = .None
+    pub notes: Option<str> = .None
+    pub cursor: Option<i64> = .None
+}
+
+pub fn Event.apply(e: Event, p: EventPatch) -> Event {
+    let out = e.clone()
+    if p.title is .Some(v) { out.title = v.clone() }
+    if p.enabled is .Some(v) { out.enabled = v }
+    if p.category is .Some(v) { out.category = v.clone() }
+    if p.plugin is .Some(v) { out.plugin = v.clone() }
+    if p.target is .Some(v) { out.target = v.clone() }
+    if p.timing is .Some(v) { out.timing = v.clone() }
+    if p.timezone is .Some(v) { out.timezone = v.clone() }
+    if p.params is .Some(v) { out.params = v.clone() }
+    if p.algo is .Some(v) { out.algo = v.clone() }
+    if p.multiplex is .Some(v) { out.multiplex = v }
+    if p.stagger is .Some(v) { out.stagger = v }
+    if p.catch_up is .Some(v) { out.catch_up = v }
+    if p.detached is .Some(v) { out.detached = v }
+    if p.queue is .Some(v) { out.queue = v }
+    if p.queue_max is .Some(v) { out.queue_max = v }
+    if p.chain is .Some(v) { out.chain = v.clone() }
+    if p.chain_error is .Some(v) { out.chain_error = v.clone() }
+    if p.chain_disabled is .Some(v) { out.chain_disabled = v }
+    if p.max_children is .Some(v) { out.max_children = v }
+    if p.timeout is .Some(v) { out.timeout = v }
+    if p.retries is .Some(v) { out.retries = v }
+    if p.retry_delay is .Some(v) { out.retry_delay = v }
+    if p.cpu_limit is .Some(v) { out.cpu_limit = v }
+    if p.cpu_sustain is .Some(v) { out.cpu_sustain = v }
+    if p.memory_limit is .Some(v) { out.memory_limit = v }
+    if p.memory_sustain is .Some(v) { out.memory_sustain = v }
+    if p.log_max_size is .Some(v) { out.log_max_size = v }
+    if p.notify_success is .Some(v) { out.notify_success = v.clone() }
+    if p.notify_fail is .Some(v) { out.notify_fail = v.clone() }
+    if p.web_hook is .Some(v) { out.web_hook = v.clone() }
+    if p.notes is .Some(v) { out.notes = v.clone() }
+    out
+}
+
+@derive(std.Json)
+pub struct Category {
+    pub id: str = ""
+    pub title: str = ""
+    pub enabled: bool = true
+    pub description: str = ""
+    pub max_concurrent: u64 = 0
+    pub color: str = ""
+    pub notify_success: str = ""
+    pub notify_fail: str = ""
+    pub web_hook: str = ""
+    pub cpu_limit: u64 = 0
+    pub cpu_sustain: u64 = 0
+    pub memory_limit: u64 = 0
+    pub memory_sustain: u64 = 0
+    pub created: u64 = 0
+    pub modified: u64 = 0
+    pub username: str = "admin"
+}
+
+@derive(std.Json)
+pub struct CategoryPatch {
+    pub title: Option<str> = .None
+    pub enabled: Option<bool> = .None
+    pub description: Option<str> = .None
+    pub max_concurrent: Option<u64> = .None
+    pub color: Option<str> = .None
+    pub notify_success: Option<str> = .None
+    pub notify_fail: Option<str> = .None
+    pub web_hook: Option<str> = .None
+    pub cpu_limit: Option<u64> = .None
+    pub cpu_sustain: Option<u64> = .None
+    pub memory_limit: Option<u64> = .None
+    pub memory_sustain: Option<u64> = .None
+}
+
+pub fn Category.apply(c: Category, p: CategoryPatch) -> Category {
+    let out = c.clone()
+    if p.title is .Some(v) { out.title = v.clone() }
+    if p.enabled is .Some(v) { out.enabled = v }
+    if p.description is .Some(v) { out.description = v.clone() }
+    if p.max_concurrent is .Some(v) { out.max_concurrent = v }
+    if p.color is .Some(v) { out.color = v.clone() }
+    if p.notify_success is .Some(v) { out.notify_success = v.clone() }
+    if p.notify_fail is .Some(v) { out.notify_fail = v.clone() }
+    if p.web_hook is .Some(v) { out.web_hook = v.clone() }
+    if p.cpu_limit is .Some(v) { out.cpu_limit = v }
+    if p.cpu_sustain is .Some(v) { out.cpu_sustain = v }
+    if p.memory_limit is .Some(v) { out.memory_limit = v }
+    if p.memory_sustain is .Some(v) { out.memory_sustain = v }
+    out
+}
+
+@derive(std.Json)
+pub struct PluginParam {
+    pub id: str = ""
+    pub label: str = ""
+    pub r#type: str = "text"
+    pub value: std.json.Value = .Null
+    pub menu: str = ""
+    pub size: u64 = 0
+    pub hidden: bool = false
+}
+
+@derive(std.Json)
+pub struct Plugin {
+    pub id: str = ""
+    pub title: str = ""
+    pub enabled: bool = true
+    pub executable: str = ""
+    pub params: Vec<PluginParam> = []
+    pub cwd: str = ""
+    pub uid: str = ""
+    pub notes: str = ""
+    pub created: u64 = 0
+    pub modified: u64 = 0
+    pub username: str = "admin"
+}
+
+@derive(std.Json)
+pub struct PluginPatch {
+    pub title: Option<str> = .None
+    pub enabled: Option<bool> = .None
+    pub executable: Option<str> = .None
+    pub params: Option<Vec<PluginParam>> = .None
+    pub cwd: Option<str> = .None
+    pub uid: Option<str> = .None
+    pub notes: Option<str> = .None
+}
+
+pub fn Plugin.apply(p: Plugin, patch: PluginPatch) -> Plugin {
+    let out = p.clone()
+    if patch.title is .Some(v) { out.title = v.clone() }
+    if patch.enabled is .Some(v) { out.enabled = v }
+    if patch.executable is .Some(v) { out.executable = v.clone() }
+    if patch.params is .Some(v) { out.params = v.clone() }
+    if patch.cwd is .Some(v) { out.cwd = v.clone() }
+    if patch.uid is .Some(v) { out.uid = v.clone() }
+    if patch.notes is .Some(v) { out.notes = v.clone() }
+    out
+}
+
+@derive(std.Json, Copy)
+pub struct Privileges {
+    pub admin: bool = false
+    pub create_events: bool = true
+    pub edit_events: bool = true
+    pub delete_events: bool = true
+    pub run_events: bool = true
+    pub abort_events: bool = true
+    pub state_update: bool = false
+    pub job_read_only: bool = false
+}
+
+@derive(std.Json)
+pub struct ApiKey {
+    pub key: str = ""
+    pub id: str = ""
+    pub title: str = ""
+    pub description: str = ""
+    pub enabled: bool = true
+    pub privileges: Privileges = Privileges {}
+    pub created: u64 = 0
+    pub username: str = "admin"
+}
+
+@derive(std.Json)
+pub struct ApiKeyPatch {
+    pub title: Option<str> = .None
+    pub description: Option<str> = .None
+    pub enabled: Option<bool> = .None
+    pub privileges: Option<Privileges> = .None
+}
+
+@derive(std.Json, Copy)
+pub struct Usage {
+    pub min: f64 = 0.0
+    pub max: f64 = 0.0
+    pub total: f64 = 0.0
+    pub count: u64 = 0
+    pub current: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct Job {
+    pub id: str = ""
+    pub event: str = ""
+    pub event_title: str = ""
+    pub category: str = "general"
+    pub category_title: str = "General"
+    pub plugin: str = "shell"
+    pub plugin_title: str = "Shell Plugin"
+    pub target: str = "local"
+    pub hostname: str = "localhost"
+    pub command: str = ""
+    pub params: std.json.Value = .Null
+    pub now: i64 = 0
+    pub source: str = "Scheduler"
+    pub pid: u64 = 0
+    pub log_file: str = ""
+    pub log_file_size: u64 = 0
+    pub time_start: f64 = 0.0
+    pub time_end: f64 = 0.0
+    pub elapsed: f64 = 0.0
+    pub complete: bool = false
+    pub status: str = "queued"
+    pub code: i64 = 0
+    pub description: str = ""
+    pub progress: f64 = 0.0
+    pub perf: str = ""
+    pub attempts: u64 = 0
+    pub retries_left: u64 = 0
+    pub aborted: bool = false
+    pub timed_out: bool = false
+    pub timeout: u64 = 0
+    pub retries: u64 = 0
+    pub retry_delay: u64 = 0
+    pub detached: bool = false
+    pub catch_up: bool = false
+    pub multiplex: bool = false
+    pub queue: bool = false
+    pub chain: str = ""
+    pub chain_error: str = ""
+    pub chain_disabled: bool = false
+    pub chain_params: std.json.Value = .Null
+    pub web_hook: str = ""
+    pub notes: str = ""
+    pub notify_success: str = ""
+    pub notify_fail: str = ""
+    pub cpu_limit: u64 = 0
+    pub cpu_sustain: u64 = 0
+    pub memory_limit: u64 = 0
+    pub memory_sustain: u64 = 0
+    pub log_max_size: u64 = 0
+    pub timezone: str = "UTC"
+    pub algo: str = "random"
+    pub cpu: Usage = Usage {}
+    pub mem: Usage = Usage {}
+    pub cursor: i64 = 0
+    pub next_attempt_at: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct Settings {
+    pub smtp_hostname: str = ""
+    pub smtp_port: u64 = 25
+    pub smtp_user: str = ""
+    pub smtp_pass: str = ""
+    pub smtp_tls: bool = false
+    pub email_from: str = "skcheduler@localhost"
+    pub base_app_url: str = "http://127.0.0.1:3012"
+    pub universal_web_hook: str = ""
+    pub max_jobs: u64 = 0
+    pub list_row_max: u64 = 10000
+    pub job_data_expire_days: u64 = 90
+    pub default_timeout: u64 = 0
+    pub default_env: str = ""
+}
+
+@derive(std.Json)
+pub struct Activity {
+    pub id: str = ""
+    pub time: u64 = 0
+    pub r#type: str = "event"
+    pub description: str = ""
+    pub username: str = "admin"
+    pub ip: str = "127.0.0.1"
+    pub details: std.json.Value = .Null
+}
+
+test "event patch applies only present fields" {
+    let e = Event {}
+    let patch = std.json.decode<EventPatch>("{\"title\":\"Renamed\",\"timeout\":30}") ?? EventPatch {}
+    let out = e.apply(patch)
+    assert out.id == "" && out.title == "Renamed" && out.timeout == 30 && out.enabled == true
+    assert out.retries == 0
+}
+
+test "job encodes usage with Cronicle field names" {
+    let j = Job { id: "j1", status: "complete", cpu: Usage { min: 1.0, max: 2.0, total: 3.0, count: 2, current: 2.0 } }
+    let js = std.json.encode(j)
+    assert js.contains("\"id\":\"j1\"") && js.contains("\"status\":\"complete\"") && js.contains("\"current\":2")
+}
+
+test "plugin param type keyword field encodes as type" {
+    let p = PluginParam { id: "script", label: "Script", r#type: "textarea" }
+    let js = std.json.encode(p)
+    assert js.contains("\"type\":\"textarea\"")
+}

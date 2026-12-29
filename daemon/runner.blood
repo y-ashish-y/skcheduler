@@ -1,0 +1,490 @@
+namespace skcheduler.daemon
+
+// Helpers used by the tick supervisor: launch planning (command, environment, script files),
+// plugin protocol parsing, webhook and SMTP delivery.
+
+pub struct LaunchPlan {
+    pub job: Job
+    pub program: str
+    pub args: Vec<str>
+    pub cwd: str
+    pub env: Vec<str>
+}
+
+pub fn scalar_str(v: std.json.Value) -> str {
+    if v is .Null { return "" }
+    if v is .Str { value } { return value.clone() }
+    if v is .Bool { value } { return if value { "1".clone() } else { "0".clone() } }
+    v.encode()
+}
+
+pub fn env_name_for(key: str) -> str {
+    let out: str = ""
+    for c in key.chars() {
+        let cp: u32 = c
+        if cp >= 97 && cp <= 122 { std.text.push_byte(mut out, (cp - 32).to_u8()) }
+        else if (cp >= 65 && cp <= 90) || (cp >= 48 && cp <= 57) || cp == 95 { std.text.push_byte(mut out, cp.to_u8()) }
+        else { std.text.push_byte(mut out, 95u8) }
+    }
+    out
+}
+
+// Tokenizes a plugin executable string like a POSIX shell would for simple quoting/escapes.
+pub fn split_argv(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: str = ""
+    let quote: u8 = 0
+    let have: bool = false
+    let chars = std.bytes.of_str(text)
+    let i: u64 = 0
+    let n = chars.len()
+    while i < n {
+        let b = chars[i]
+        if quote != 0 {
+            if b == quote { quote = 0 }
+            else if b == 92u8 && quote == 34u8 && i + 1 < n { i += 1; std.text.push_byte(mut cur, chars[i]) }
+            else { std.text.push_byte(mut cur, b) }
+        } else if b == 39u8 || b == 34u8 {
+            quote = b
+            have = true
+        } else if b == 92u8 && i + 1 < n {
+            i += 1
+            std.text.push_byte(mut cur, chars[i])
+            have = true
+        } else if b == 32u8 || b == 9u8 || b == 10u8 {
+            if cur.len() > 0 || have { out.push(cur.clone()); cur.clear(); have = false }
+        } else {
+            std.text.push_byte(mut cur, b)
+            have = true
+        }
+        i += 1
+    }
+    if cur.len() > 0 || have { out.push(cur.clone()) }
+    out
+}
+
+fn env_has_key(entries: Vec<(str, str)>, key: str) -> bool {
+    for pair in entries {
+        let (k, _) = pair
+        if k == key { return true }
+    }
+    false
+}
+
+pub fn http_helper_script() -> str {
+    r#"#!/bin/sh
+set -u
+url="${URL:-}"
+if [ -z "$url" ]; then
+  echo "HTTP plugin: URL parameter is required" >&2
+  exit 1
+fi
+method=$(printf '%s' "${METHOD:-GET}" | tr '[:lower:]' '[:upper:]')
+timeout="${TIMEOUT:-30}"
+[ -n "$timeout" ] || timeout=30
+body=$(mktemp "${TMPDIR:-/tmp}/skhttp-body.XXXXXX") || exit 1
+hdrs=$(mktemp "${TMPDIR:-/tmp}/skhttp-hdrs.XXXXXX") || { rm -f "$body"; exit 1; }
+cleanup() { rm -f "$body" "$hdrs"; }
+trap cleanup EXIT
+set -- -sS -o "$body" -D "$hdrs" -X "$method" --max-time "$timeout" --connect-timeout "$timeout" -w '%{http_code}'
+case "$(printf '%s' "${FOLLOW_REDIRECTS:-false}" | tr '[:upper:]' '[:lower:]')" in
+  true|1|yes|on) set -- "$@" -L --max-redirs 32 ;;
+esac
+if [ -n "${HEADERS:-}" ]; then
+  oldifs=$IFS
+  IFS='
+'
+  for line in ${HEADERS}; do
+    IFS=$oldifs
+    [ -n "$line" ] && set -- "$@" -H "$line"
+    IFS='
+'
+  done
+  IFS=$oldifs
+fi
+if [ "$method" = "POST" ] || [ "$method" = "PUT" ] || [ "$method" = "PATCH" ]; then
+  set -- "$@" --data-binary "${DATA:-}"
+fi
+set -- "$@" "$url"
+code=$(curl "$@")
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  [ -f "$hdrs" ] && cat "$hdrs"
+  [ -f "$body" ] && cat "$body"
+  echo "HTTP plugin: request failed (curl exit $rc)" >&2
+  exit "$rc"
+fi
+cat "$hdrs" "$body"
+case "$code" in
+  [45][0-9][0-9])
+    echo "HTTP plugin: server returned HTTP $code" >&2
+    exit 1
+    ;;
+esac
+if [ -n "${SUCCESS_MATCH:-}" ] && ! grep -Eq -- "$SUCCESS_MATCH" "$body"; then
+  echo "HTTP plugin: response did not match SUCCESS_MATCH" >&2
+  exit 1
+fi
+if [ -n "${ERROR_MATCH:-}" ] && grep -Eq -- "$ERROR_MATCH" "$body"; then
+  echo "HTTP plugin: response matched ERROR_MATCH" >&2
+  exit 1
+fi
+exit 0
+"#
+}
+
+pub fn ensure_http_helper(data_dir: str) -> str needs { std.sys.Fs } {
+    let dir = "${data_dir}/helpers"
+    ensure_dir(dir)
+    let path = "${dir}/http_plugin.sh"
+    let _ = try { std.sys.Fs.write(path, std.bytes.of_str(http_helper_script()))? } catch { _ => () }
+    path
+}
+
+pub fn build_job_env(job: Job, plugin: Plugin, command: str) -> Vec<str> needs { std.sys.Env } {
+    let overrides: Vec<(str, str)> = []
+    // Plugin params become upper-case env vars; event params override plugin defaults.
+    for pair in merged_params_env(job.params.clone(), plugin.params.clone()) {
+        let (k, v) = pair
+        overrides.push((k.clone(), v.clone()))
+    }
+    overrides.push(("CRONICLE".clone(), "0.1.0".clone()))
+    overrides.push(("JOB_ID".clone(), job.id.clone()))
+    overrides.push(("JOB_EVENT".clone(), job.event.clone()))
+    overrides.push(("JOB_EVENT_TITLE".clone(), job.event_title.clone()))
+    overrides.push(("JOB_PLUGIN".clone(), job.plugin.clone()))
+    overrides.push(("JOB_PLUGIN_TITLE".clone(), job.plugin_title.clone()))
+    overrides.push(("JOB_CATEGORY".clone(), job.category.clone()))
+    overrides.push(("JOB_CATEGORY_TITLE".clone(), job.category_title.clone()))
+    overrides.push(("JOB_HOSTNAME".clone(), job.hostname.clone()))
+    overrides.push(("JOB_COMMAND".clone(), command.clone()))
+    overrides.push(("JOB_NOW".clone(), "${job.now}"))
+    overrides.push(("JOB_LOG".clone(), job.log_file.clone()))
+    overrides.push(("JOB_TIME_START".clone(), "${job.time_start}"))
+    overrides.push(("JOB_SOURCE".clone(), job.source.clone()))
+    overrides.push(("JOB_TIMEOUT".clone(), "${job.timeout}"))
+    overrides.push(("JOB_RETRIES".clone(), "${job.retries}"))
+    overrides.push(("JOB_RETRY_DELAY".clone(), "${job.retry_delay}"))
+    overrides.push(("JOB_CATCH_UP".clone(), if job.catch_up { "1".clone() } else { "0".clone() }))
+    overrides.push(("JOB_DETACHED".clone(), if job.detached { "1".clone() } else { "0".clone() }))
+    overrides.push(("JOB_MULTIPLEX".clone(), if job.multiplex { "1".clone() } else { "0".clone() }))
+    overrides.push(("JOB_CHAIN".clone(), job.chain.clone()))
+    overrides.push(("JOB_CHAIN_ERROR".clone(), job.chain_error.clone()))
+    overrides.push(("JOB_WEB_HOOK".clone(), job.web_hook.clone()))
+    overrides.push(("JOB_NOTES".clone(), job.notes.clone()))
+    overrides.push(("JOB_NOTIFY_SUCCESS".clone(), job.notify_success.clone()))
+    overrides.push(("JOB_NOTIFY_FAIL".clone(), job.notify_fail.clone()))
+    overrides.push(("JOB_CPU_LIMIT".clone(), "${job.cpu_limit}"))
+    overrides.push(("JOB_CPU_SUSTAIN".clone(), "${job.cpu_sustain}"))
+    overrides.push(("JOB_MEMORY_LIMIT".clone(), "${job.memory_limit}"))
+    overrides.push(("JOB_MEMORY_SUSTAIN".clone(), "${job.memory_sustain}"))
+    overrides.push(("JOB_LOG_MAX_SIZE".clone(), "${job.log_max_size}"))
+    overrides.push(("JOB_TIMEZONE".clone(), job.timezone.clone()))
+    overrides.push(("JOB_ALGO".clone(), job.algo.clone()))
+
+    let out: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        let (k, v) = pair
+        if !env_has_key(overrides.clone(), k.clone()) {
+            out.push("${k}=${v}")
+        }
+    }
+    for pair in overrides {
+        let (k, v) = pair
+        out.push("${k}=${v}")
+    }
+    out
+}
+
+// Effective params = plugin param defaults overlaid by event params (all present in env).
+fn merged_params_env(event_params: std.json.Value, schema: Vec<PluginParam>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let seen: Vec<str> = []
+    for p in schema {
+        let name = env_name_for(p.id)
+        let ev_val = j_owned(event_params.clone(), p.id.clone(), .Null)
+        let val = if ev_val.is_null() { scalar_str(p.value.clone()) } else { scalar_str(ev_val) }
+        out.push((name.clone(), val))
+        seen.push(name.clone())
+    }
+    if event_params is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let name = env_name_for(keys[i].clone())
+            if !seen.contains(name.clone()) {
+                out.push((name.clone(), scalar_str(values[i].clone())))
+                seen.push(name.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn build_launch_plan(store: Shared<Mutex<SharedState>>, job_in: Job, now_f: f64) -> Result<LaunchPlan, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let (plugin_opt, data_dir, attempt) = Shared.with_mutex(store, |mut s: SharedState| -> (Option<Plugin>, str, u64) {
+        let p: Option<Plugin> = match state_find_plugin(s, job_in.plugin) { .Some(i) => .Some(s.plugins[i].clone()), .None => .None }
+        (p, s.data_dir.clone(), job_in.attempts + 1)
+    })
+    let plugin = match plugin_opt { .Some(p) => p, .None => return .Err("Plugin not found: ${job_in.plugin}") }
+    if !plugin.enabled { return .Err("Plugin is disabled: ${plugin.title}") }
+    let job = job_in.clone()
+    job.attempts = attempt
+    job.status = "active".clone()
+    if attempt == 1 || job.time_start == 0.0 { job.time_start = now_f }
+    job.time_end = 0.0
+    job.elapsed = 0.0
+    job.complete = false
+    job.aborted = false
+    job.timed_out = false
+    job.code = 0i64
+    job.description = "".clone()
+    job.progress = 0.0
+
+    let exe = plugin.executable.trim()
+    let program: str = ""
+    let args: Vec<str> = []
+    let cwd: str = plugin.cwd.clone()
+    if exe == "builtin:shell" {
+        ensure_dir("${data_dir}/jobs")
+        let script_path = "${data_dir}/jobs/${job.id}.script"
+        let raw = j_str(job.params.clone(), "script", "")
+        let content = if raw.starts_with("#!") { raw.clone() } else { "#!/bin/sh\n${raw}" }
+        let wrote = try { std.sys.Fs.write(script_path, std.bytes.of_str(content))?; true } catch { _ => false }
+        if !wrote { return .Err("Failed to write job script") }
+        let chmod_cmd = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod_cmd, "755")
+        std.sys.arg(mut chmod_cmd, script_path.clone())
+        let _ = try { std.sys.Process.run(chmod_cmd)?; true } catch { _ => false }
+        program = script_path.clone()
+        job.command = script_path.clone()
+    } else if exe == "builtin:http" {
+        let helper = ensure_http_helper(data_dir.clone())
+        program = "/bin/sh".clone()
+        args.push(helper.clone())
+        job.command = "/bin/sh ${helper}".clone()
+    } else {
+        let parts = split_argv(plugin.executable.clone())
+        if parts.len() == 0 { return .Err("Plugin executable is empty") }
+        program = parts[0].clone()
+        let i: u64 = 1
+        while i < parts.len() { args.push(parts[i].clone()); i += 1 }
+        job.command = plugin.executable.clone()
+    }
+    let env = build_job_env(job.clone(), plugin.clone(), job.command.clone())
+    let header = if attempt <= 1 {
+        "=== skcheduler job ${job.id}: ${job.event_title} (${job.plugin_title}) started ${job.time_start} ===\n"
+    } else {
+        "\n=== skcheduler job ${job.id}: retry attempt ${attempt} at ${now_f} ===\n"
+    }
+    if attempt <= 1 { log_reset(job.log_file.clone(), header) } else { log_append_text(job.log_file.clone(), header) }
+    .Ok(LaunchPlan { job: job, program: program, args: args, cwd: cwd, env: env })
+}
+
+// ---- plugin protocol parsing ----
+
+pub fn perf_to_string(v: std.json.Value) -> str {
+    if v is .Str { value } { return value.clone() }
+    if v is .Object { keys, values } {
+        let out: str = ""
+        for i in 0..keys.len() {
+            if i > 0 { out.push("&") }
+            out.push(keys[i].clone())
+            out.push("=")
+            out.push(scalar_str(values[i].clone()))
+        }
+        return out
+    }
+    if v is .Number { value } { return value.text.clone() }
+    "".clone()
+}
+
+pub fn describe_exit(code: i64, ok_desc: str) -> str {
+    if code == 0 {
+        if ok_desc.len() > 0 { ok_desc.clone() } else { "Success!".clone() }
+    } else if ok_desc.len() > 0 {
+        ok_desc.clone()
+    } else {
+        "Plugin exited with code ${code}".clone()
+    }
+}
+
+// Applies one stdout JSON (or shell "NN%" shorthand) line to a running job. Returns true if
+// this line was a completion marker; code/description are written into the job.
+pub fn apply_stdout_line(mut job: Job, line: str, shell_builtin: bool) -> bool {
+    let t = line.trim()
+    if t.len() == 0 { return false }
+    if t.starts_with("{") && t.ends_with("}") {
+        let parsed = try { std.json.Value.parse(t) ? } catch { std.json.Bad { .. } => return false }
+        if !parsed.is_object() { return false }
+        if parsed.get_view("progress") is .Some(pv) {
+            let p = if pv.as_f64() is .Some(x) { x } else if pv.as_u64() is .Some(x) { x.to_f64() } else { -1.0 }
+            if p >= 0.0 && p <= 1.0 { job.progress = p }
+        }
+        if parsed.get_view("perf") is .Some(pf) {
+            job.perf = perf_to_string(pf.to_owned())
+        }
+        if !job.chain_disabled {
+            if parsed.get_view("chain") is .Some(cv) {
+                if cv.as_str() is .Some(s) { job.chain = s.clone() }
+            }
+            if parsed.get_view("chain_error") is .Some(cv) {
+                if cv.as_str() is .Some(s) { job.chain_error = s.clone() }
+            }
+        }
+        let completed = j_bool(parsed.clone(), "complete", false)
+        if completed {
+            job.code = j_i64(parsed.clone(), "code", 0)
+            job.description = j_str(parsed.clone(), "description", "")
+            job.progress = 1.0
+            return true
+        }
+        return false
+    }
+    if shell_builtin && t.ends_with("%") {
+        let num = t[0..t.len() - 1].trim()
+        let pct: Option<f64> = try { Option.Some(std.num.parse_f64(num.clone())?) } catch { _ => Option.None }
+        if pct is .Some(x) {
+            if x >= 0.0 && x <= 100.0 { job.progress = x / 100.0 }
+        }
+    }
+    false
+}
+
+// ---- webhooks and email (curl-backed, best effort) ----
+
+pub fn parse_webhook_url(raw: str) -> (str, Vec<str>) {
+    let url = raw.trim()
+    let headers: Vec<str> = []
+    let pos_opt: Option<u64> = try { Option.Some(url.find(" [header:")?) } catch { _ => Option.None }
+    if pos_opt is .Some(pos) {
+        let base = url[0..pos].trim()
+        let remaining = url[pos..].trim()
+        let more: bool = true
+        while more && remaining.starts_with("[header:") {
+            let end_opt: Option<u64> = try { Option.Some(remaining.find("]")?) } catch { _ => Option.None }
+            if end_opt is .Some(end) {
+                let inner = remaining[9..end].trim()
+                headers.push(inner.clone())
+                remaining = remaining[end + 1..].trim()
+            } else {
+                more = false
+            }
+        }
+        (base.clone(), headers)
+    } else {
+        (url.clone(), headers)
+    }
+}
+
+pub fn run_curl(argv_in: Vec<str>) -> bool needs { std.sys.Process } {
+    let argv: Vec<str> = ["curl".clone(), "-sS".clone()]
+    for a in argv_in { argv.push(a.clone()) }
+    let cmd = std.sys.argv_command(argv)
+    let ok = try { std.sys.Process.run(cmd)?; true } catch { _ => false }
+    ok
+}
+
+pub fn webhook_payload(job: Job, action: str, base_url: str) -> str {
+    let o = std.json.object()
+    o.push("action", jstrv(action))
+    o.push("id", jstrv(job.id))
+    o.push("event", jstrv(job.event))
+    o.push("event_title", jstrv(job.event_title))
+    o.push("category", jstrv(job.category))
+    o.push("category_title", jstrv(job.category_title))
+    o.push("plugin", jstrv(job.plugin))
+    o.push("plugin_title", jstrv(job.plugin_title))
+    o.push("hostname", jstrv(job.hostname))
+    o.push("nice_target", jstrv(job.target))
+    o.push("params", job.params.clone())
+    o.push("source", jstrv(job.source))
+    o.push("time_start", jf64v(job.time_start))
+    o.push("base_app_url", jstrv(base_url))
+    o.push("job_details_url", jstrv("${base_url}/#JobDetails?id=${job.id}"))
+    o.push("edit_event_url", jstrv("${base_url}/#Schedule?sub=edit_event&id=${job.event}"))
+    if action == "job_complete" {
+        o.push("time_end", jf64v(job.time_end))
+        o.push("elapsed", jf64v(job.elapsed))
+        o.push("code", ji64v(job.code))
+        o.push("description", jstrv(job.description))
+        o.push("perf", jstrv(job.perf))
+        o.push("log_file_size", ju64v(job.log_file_size))
+        o.push("pid", ju64v(job.pid))
+        let text = if job.code == 0 {
+            "Job completed successfully on ${job.hostname}: ${job.event_title}"
+        } else {
+            "Job failed on ${job.hostname}: ${job.event_title} (code ${job.code})"
+        }
+        o.push("text", jstrv(text))
+    } else {
+        o.push("text", jstrv("Job started on ${job.hostname}: ${job.event_title}"))
+    }
+    o.finish().encode()
+}
+
+pub fn send_webhook(raw_url: str, job: Job, action: str, base_url: str) needs { std.sys.Process } {
+    let (url, headers) = parse_webhook_url(raw_url)
+    if !(url.starts_with("http://") || url.starts_with("https://")) { return }
+    let payload = webhook_payload(job.clone(), action.clone(), base_url)
+    let args: Vec<str> = [
+        "-m".clone(), "5".clone(), "-X".clone(), "POST".clone(),
+        "-H".clone(), "Content-Type: application/json".clone(),
+        "--data-raw".clone(), payload,
+    ]
+    for h in headers.clone() { args.push("-H".clone()); args.push(h.clone()) }
+    args.push(url)
+    let _ = run_curl(args)
+}
+
+pub fn send_email(settings: Settings, job: Job, recipients: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if settings.smtp_hostname.trim().len() == 0 { return }
+    let rcpts = split_commas(recipients)
+    if rcpts.len() == 0 { return }
+    let subject = if job.code == 0 { "skcheduler Job Succeeded: ${job.event_title}" } else { "skcheduler Job Failed: ${job.event_title}" }
+    let body = "Job ID: ${job.id}\nEvent: ${job.event_title}\nStatus: ${job.status}\nCode: ${job.code}\nDescription: ${job.description}\nHostname: ${job.hostname}\nElapsed: ${job.elapsed}s\n"
+    let msg = "From: ${settings.email_from}\r\nTo: ${recipients}\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}"
+    let dir = "/tmp"
+    let tmp = "${dir}/sk-mail-${job.id}-${now_ms()}.txt"
+    let _ = try { std.sys.Fs.write(tmp, std.bytes.of_str(msg))? } catch { _ => () }
+    // Build curl argv: smtp URL, from, recipients, optional STARTTLS and auth, upload.
+    let args: Vec<str> = []
+    let port = if settings.smtp_port > 0 { settings.smtp_port } else { 25 }
+    let url = if settings.smtp_tls { "smtps://${settings.smtp_hostname}:${port}" } else { "smtp://${settings.smtp_hostname}:${port}" }
+    args.push("--url".clone()); args.push(url)
+    args.push("--mail-from".clone()); args.push(settings.email_from.clone())
+    for r in rcpts { args.push("--mail-rcpt".clone()); args.push(r.clone()) }
+    if settings.smtp_tls { args.push("--ssl-reqd".clone()) }
+    if settings.smtp_user.len() > 0 { args.push("--user".clone()); args.push("${settings.smtp_user}:${settings.smtp_pass}") }
+    args.push("--upload-file".clone()); args.push(tmp.clone())
+    let _ = run_curl(args)
+}
+
+pub fn split_commas(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") {
+        let t = part.trim()
+        if t.len() > 0 { out.push(t.clone()) }
+    }
+    out
+}
+
+test "split_argv handles quotes" {
+    let parts = split_argv("/usr/bin/python3 -u \"/tmp/my plugin.py\" 'a b'")
+    assert parts.len() == 4
+    assert parts[0] == "/usr/bin/python3" && parts[2] == "/tmp/my plugin.py" && parts[3] == "a b"
+}
+
+test "env_name_for uppercases and sanitizes" {
+    assert env_name_for("follow_redirects") == "FOLLOW_REDIRECTS"
+    assert env_name_for("my-param.x") == "MY_PARAM_X"
+}
+
+test "parse_webhook_url extracts header suffix" {
+    let (u, hs) = parse_webhook_url("http://127.0.0.1:8080/hook [header: X-Test: sk]")
+    assert u == "http://127.0.0.1:8080/hook" && hs.len() == 1 && hs[0] == "X-Test: sk"
+}
+
+test "perf_to_string formats objects and strings" {
+    let v = std.json.Value.parse("{\"db\":1.5,\"http\":2}") ?? .Null
+    assert perf_to_string(v) == "db=1.5&http=2"
+    assert perf_to_string(jstrv("scale=1&total=2")) == "scale=1&total=2"
+}

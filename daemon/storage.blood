@@ -1,0 +1,106 @@
+namespace skcheduler.daemon
+
+// SQLite persistence: a small record store (ns, id, json) plus meta(key, value). Domain records
+// are serialized JSON; indexes are unnecessary at local desktop scale.
+
+@derive(sql.Row)
+pub struct JsonRow {
+    pub json: str
+}
+
+@derive(sql.Row)
+pub struct MetaRow {
+    pub value: str
+}
+
+pub fn store_init() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS records(ns TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(ns, id))")?
+    sql.exec_script("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")?
+}
+
+pub fn store_put(ns: str, id: str, json: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "INSERT INTO records(ns, id, json) VALUES(?, ?, ?) ON CONFLICT(ns, id) DO UPDATE SET json = excluded.json",
+        [sql.text(ns), sql.text(id), sql.text(json)],
+    )?
+}
+
+pub fn store_get(ns: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let found = sql.query_opt<JsonRow>("SELECT json FROM records WHERE ns = ? AND id = ?", [sql.text(ns), sql.text(id)])?
+    match found {
+        .Some(row) => .Some(row.json),
+        .None => .None,
+    }
+}
+
+pub fn store_del(ns: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("DELETE FROM records WHERE ns = ? AND id = ?", [sql.text(ns), sql.text(id)])?
+}
+
+pub fn store_list(ns: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<JsonRow>("SELECT json FROM records WHERE ns = ? ORDER BY rowid", [sql.text(ns)])?
+    let out: Vec<str> = []
+    for row in rows { out.push(row.json.clone()) }
+    out
+}
+
+pub fn store_clear(ns: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("DELETE FROM records WHERE ns = ?", [sql.text(ns)])?
+}
+
+pub fn meta_get(key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let found = sql.query_opt<MetaRow>("SELECT value FROM meta WHERE key = ?", [sql.text(key)])?
+    match found {
+        .Some(row) => .Some(row.value),
+        .None => .None,
+    }
+}
+
+pub fn meta_set(key: str, value: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [sql.text(key), sql.text(value)],
+    )?
+}
+
+pub fn meta_del(key: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("DELETE FROM meta WHERE key = ?", [sql.text(key)])?
+}
+
+test "record store round-trips and overwrites" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Live } {
+        store_init()?
+        store_put("event", "e1", "{\"id\":\"e1\"}")?
+        store_put("event", "e1", "{\"id\":\"e1\",\"title\":\"changed\"}")?
+        store_put("event", "e2", "{\"id\":\"e2\"}")?
+        let got = store_get("event", "e1")? ?? ""
+        assert got.contains("changed")
+        let all = store_list("event")?
+        assert all.len() == 2
+        store_del("event", "e1")?
+        assert store_get("event", "e1")? is .None
+        meta_set("scheduler", "0")?
+        assert meta_get("scheduler")? == .Some("0")
+        meta_set("scheduler", "1")?
+        assert meta_get("scheduler")? == .Some("1")
+        meta_del("scheduler")?
+        assert meta_get("scheduler")? is .None
+    }
+}
+
+test "file-backed store survives reopen" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("sk-store")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = t.join("sk.db")?
+        provide { sql.sqlite.Open(path, .{ trusted: true }) } {
+            store_init()?
+            store_put("event", "abc", "{\"id\":\"abc\"}")?
+        }
+        provide { sql.sqlite.Open(path, .{ trusted: true }) } {
+            store_init()?
+            let got = store_get("event", "abc")? ?? ""
+            assert got.contains("abc")
+        }
+    }
+}

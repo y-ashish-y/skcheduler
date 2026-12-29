@@ -1,0 +1,1582 @@
+namespace skcheduler.daemon
+
+// API actions and the coordinator logic that does not need linear process handles.
+
+pub fn now_ns() -> i64 needs { std.sys.Clock } { std.time.wall_ns() }
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1_000_000).to_u64() }
+
+pub fn now_secs() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+pub fn now_secs_f() -> f64 needs { std.sys.Clock } { std.time.wall_ns().to_f64() / 1_000_000_000.0 }
+
+pub fn hostname_read() -> str needs { std.sys.Fs } {
+    let h = std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? ""
+    let t = h.trim()
+    if t.len() > 0 { t.clone() } else { "localhost".clone() }
+}
+
+pub fn file_size(path: str) -> u64 needs { std.sys.Fs } {
+    // Reading the file is fine for log sizes at this scale; missing files are size 0.
+    let text = std.sys.Fs.read_text(path) ?? ""
+    text.len()
+}
+
+pub fn log_append_bytes(path: str, bytes: [u8]) needs { std.sys.Fs } {
+    let opened: Option<std.os.Fd> = try { Option.Some(std.sys.Fs.open(path, .Append)?) } catch { _ => Option.None }
+    match move opened {
+        .Some(fd) => {
+            let _ = try { std.sys.Fs.write_all(fd, bytes)? } catch { _ => () }
+            std.sys.Fs.close_quiet(move fd)
+        },
+        .None => (),
+    }
+}
+
+pub fn log_append_text(path: str, text: str) needs { std.sys.Fs } {
+    log_append_bytes(path, std.bytes.of_str(text))
+}
+
+pub fn log_reset(path: str, header: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.write(path, std.bytes.of_str(header))? } catch { _ => () }
+}
+
+pub fn ensure_dir(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(path)? } catch { _ => () }
+}
+
+pub fn env_knob(name: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? fallback
+}
+
+// ---- input normalization ----
+
+pub fn normalize_flags(v: std.json.Value) -> std.json.Value {
+    let bool_keys: [str] = [
+        "enabled", "multiplex", "catch_up", "detached", "queue", "chain_disabled",
+        "admin", "create_events", "edit_events", "delete_events", "run_events",
+        "abort_events", "state_update", "job_read_only", "smtp_tls", "hidden",
+        "follow_redirects",
+    ]
+    if v is .Object { keys, values } {
+        let o = std.json.object()
+        for i in 0..keys.len() {
+            let k: str = keys[i].clone()
+            let item: std.json.Value = values[i].clone()
+            let found: bool = false
+            for bk in bool_keys { if bk == k { found = true } }
+            if found && (item.is_number() || item.is_str()) {
+                o.push(k, .Bool { value: j_bool(v, keys[i], false) })
+            } else {
+                o.push(k, item)
+            }
+        }
+        o.finish()
+    } else {
+        v
+    }
+}
+
+pub fn decode_event_patch(v: std.json.Value) -> Result<EventPatch, ApiErr> {
+    let norm = normalize_flags(v)
+    let p: EventPatch = try {
+        std.json.decode<EventPatch>(norm.encode())?
+    } catch {
+        std.json.Bad { .. } => return .Err(api_err("validation", "Invalid or malformed event field")),
+    }
+    .Ok(p)
+}
+
+pub fn decode_category_patch(v: std.json.Value) -> Result<CategoryPatch, ApiErr> {
+    let norm = normalize_flags(v)
+    let p: CategoryPatch = try {
+        std.json.decode<CategoryPatch>(norm.encode())?
+    } catch {
+        std.json.Bad { .. } => return .Err(api_err("validation", "Invalid or malformed category field")),
+    }
+    .Ok(p)
+}
+
+pub fn decode_plugin_patch(v: std.json.Value) -> Result<PluginPatch, ApiErr> {
+    let norm = normalize_flags(v)
+    let p: PluginPatch = try {
+        std.json.decode<PluginPatch>(norm.encode())?
+    } catch {
+        std.json.Bad { .. } => return .Err(api_err("validation", "Invalid or malformed plugin field")),
+    }
+    .Ok(p)
+}
+
+pub fn decode_apikey_patch(v: std.json.Value) -> Result<ApiKeyPatch, ApiErr> {
+    let norm = normalize_flags(v)
+    let p: ApiKeyPatch = try {
+        std.json.decode<ApiKeyPatch>(norm.encode())?
+    } catch {
+        std.json.Bad { .. } => return .Err(api_err("validation", "Invalid or malformed API key field")),
+    }
+    .Ok(p)
+}
+
+pub fn flag_from(v: std.json.Value, key: str, fallback: bool) -> bool { j_bool(v, key, fallback) }
+
+test "normalize_flags turns Cronicle numeric flags into bools" {
+    let v = std.json.Value.parse("{\"enabled\":0,\"queue\":1,\"title\":\"x\",\"n\":5}") ?? .Null
+    let n = normalize_flags(v)
+    assert j_bool(n, "enabled", true) == false
+    assert j_bool(n, "queue", false) == true
+    assert j_str(n, "title", "") == "x"
+    assert j_u64(n, "n", 0) == 5
+    let p = match decode_event_patch(v) { .Ok(p) => p, .Err(_) => EventPatch {} }
+    assert p.enabled == .Some(false) && p.queue == .Some(true)
+}
+
+// ---- persistence wrappers ----
+
+pub fn db_put(ns: str, id: str, json: str) -> Result<(), ApiErr> needs { sql.Db } {
+    let ok: bool = try {
+        store_put(ns, id, json)?
+        true
+    } catch {
+        _ => false,
+    }
+    if ok { .Ok(()) } else { .Err(api_err("storage", "Database write failed")) }
+}
+
+pub fn db_del(ns: str, id: str) -> Result<(), ApiErr> needs { sql.Db } {
+    let ok: bool = try {
+        store_del(ns, id)?
+        true
+    } catch {
+        _ => false,
+    }
+    if ok { .Ok(()) } else { .Err(api_err("storage", "Database delete failed")) }
+}
+
+pub fn activity_add(store: Shared<Mutex<SharedState>>, typ: str, description: str, details: std.json.Value) -> Result<(), ApiErr> needs { sql.Db, std.sys.Clock } {
+    let a: Activity = Shared.with_mutex(store, |mut s: SharedState| -> Activity {
+        let a = Activity {
+            id: "a${random_id_hex(next_seed(mut s), 10)}",
+            time: (now_secs()).to_u64(),
+            r#type: typ.clone(),
+            description: description.clone(),
+            username: "admin".clone(),
+            ip: "127.0.0.1".clone(),
+            details: details.clone(),
+        }
+        s.activity.push(a.clone())
+        let cap = s.settings.list_row_max
+        if cap > 0 && s.activity.len() > cap {
+            let drop = s.activity.len() - cap
+            s.activity = s.activity.slice(drop, s.activity.len())
+        }
+        a
+    })
+    db_put("activity", a.id, std.json.encode(a))
+}
+
+// ---- privilege checks ----
+
+pub fn require_priv(caller: ApiKey, priv_name: str) -> Result<(), ApiErr> {
+    let p = caller.privileges
+    if p.admin { return .Ok(()) }
+    if priv_name == "view" { return .Ok(()) }
+    let ok = if priv_name == "create_events" { p.create_events }
+        else if priv_name == "edit_events" { p.edit_events }
+        else if priv_name == "delete_events" { p.delete_events }
+        else if priv_name == "run_events" { p.run_events }
+        else if priv_name == "abort_events" { p.abort_events }
+        else if priv_name == "state_update" { p.state_update }
+        else { false }
+    if ok { .Ok(()) } else { .Err(api_err("privilege", "API key lacks the '$priv_name' privilege")) }
+}
+
+pub fn require_admin(caller: ApiKey) -> Result<(), ApiErr> {
+    if caller.privileges.admin { .Ok(()) } else { .Err(api_err("privilege", "Administrator API key required")) }
+}
+
+// ---- validation ----
+
+pub fn event_validate(ev: Event, cats: Vec<Category>, plugins: Vec<Plugin>, local_host: str) -> Result<(), ApiErr> needs { std.sys.Fs } {
+    if !skcheduler.core.title_valid(ev.title) { return .Err(api_err("title", "Event title is required and must be at most 255 bytes")) }
+    let cat_ok: bool = false
+    for c in cats { if c.id == ev.category { cat_ok = true } }
+    if !cat_ok { return .Err(api_err("category", "Unknown category: ${ev.category}")) }
+    let plug_ok: bool = false
+    for p in plugins { if p.id == ev.plugin { plug_ok = true } }
+    if !plug_ok { return .Err(api_err("plugin", "Unknown plugin: ${ev.plugin}")) }
+    let tgt = ev.target
+    if !(tgt == "" || tgt == "local" || tgt == "all" || tgt == "main" || tgt == "primary" || tgt == local_host) {
+        return .Err(api_err("target", "Unknown target '${tgt}' (skcheduler only runs jobs locally)"))
+    }
+    if !skcheduler.core.timezone_valid(ev.timezone) { return .Err(api_err("timezone", "Unknown timezone: ${ev.timezone}")) }
+    let parsed = try {
+        skcheduler.core.parse_timing_value(ev.timing)?
+    } catch {
+        skcheduler.core.TimingError { message } => return .Err(api_err("timing", "Invalid timing: $message")),
+    }
+    let _ = parsed
+    if !(ev.params.is_null() || ev.params.is_object()) { return .Err(api_err("params", "params must be a JSON object")) }
+    .Ok(())
+}
+
+pub fn title_of(v: std.json.Value) -> str { j_str(v, "title", "") }
+
+// ---- events ----
+
+pub fn action_create_event(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, sql.Db, std.sys.Clock } {
+    require_priv(caller, "create_events")?
+    let patch = decode_event_patch(input)?
+    let now = now_secs()
+    let ev = Shared.with_mutex(store, |mut s: SharedState| -> Result<Event, ApiErr> {
+        let ev = (Event {}).apply(patch)
+        let custom = j_str(input, "id", "").trim()
+        if custom.len() > 0 {
+            let taken: bool = false
+            for e in s.events { if e.id == custom { taken = true } }
+            if taken { return .Err(api_err("id", "Event ID already exists: $custom")) }
+            ev.id = custom.clone()
+        } else {
+            ev.id = unique_hex_id(mut s, 8, event_ids(s))
+        }
+        ev.created = now.to_u64()
+        ev.modified = now.to_u64()
+        ev.username = "admin".clone()
+        if !caller.privileges.admin {
+            ev.api_key_id = caller.id.clone()
+            ev.api_title = caller.title.clone()
+        }
+        event_validate(ev, s.categories.clone(), s.plugins.clone(), s.hostname.clone())?
+        let cur = floor_minute(now)
+        state_set_cursor(mut s, ev.id, cur)
+        s.events.push(ev.clone())
+        db_put("event", ev.id, std.json.encode(ev.clone()))?
+        db_put("cursor", ev.id, std.json.encode(Cursor { event_id: ev.id.clone(), cursor: cur }))?
+        .Ok(ev)
+    })?
+    activity_add(store, "event", "Created event: ${ev.title}", jnull())?
+    .Ok(ok_json(kv("id", jstrv(ev.id))))
+}
+
+pub fn action_get_schedule(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let offset = j_u64(input, "offset", 0)
+    let limit = j_u64(input, "limit", 50)
+    let (rows, total) = Shared.with_mutex(store, |mut s: SharedState| -> (Vec<Event>, u64) {
+        let total = s.events.len()
+        let start = std.num.min(offset, total)
+        let end = std.num.min(start + limit, total)
+        (s.events.slice(start, end), total)
+    })
+    let actual: Vec<std.json.Value> = []
+    for e in rows {
+        actual.push(std.json.decode_value_bytes(std.bytes.of_str(std.json.encode(e)).view_of(), 16u64) ?? .Null)
+    }
+    let o = std.json.object()
+    o.push("rows", j_array(actual))
+    o.push("list", list_meta(total, limit, offset))
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_get_event(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let key = if j_str(input, "id", "").len() > 0 { j_str(input, "id", "") } else { j_str(input, "title", "") }
+    let (ev, jobs, qcount) = Shared.with_mutex(store, |mut s: SharedState| -> Result<(Event, Vec<Job>, u64), ApiErr> {
+        match state_find_event(s, key) {
+            .Some(i) => {
+                let e = s.events[i].clone()
+                let jobs: Vec<Job> = []
+                for j in s.active { if j.event == e.id { jobs.push(j.clone()) } }
+                .Ok((e, jobs, state_queue_count(s, key)))
+            },
+            .None => .Err(api_err("no_such_event", "Event not found: $key")),
+        }
+    })?
+    let job_vals: Vec<std.json.Value> = []
+    for j in jobs { job_vals.push(std.json.decode_value_bytes(std.bytes.of_str(std.json.encode(j)).view_of(), 16u64) ?? .Null) }
+    let o = std.json.object()
+    o.push("event", std.json.decode_value_bytes(std.bytes.of_str(std.json.encode(ev)).view_of(), 16u64) ?? .Null)
+    o.push("jobs", j_array(job_vals))
+    if qcount > 0 { o.push("queue", ju64v(qcount)) }
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_update_event(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, sql.Db, std.sys.Clock } {
+    require_priv(caller, "edit_events")?
+    let id = j_str(input, "id", "")
+    if id.len() == 0 { return .Err(api_err("id", "Event ID is required")) }
+    let patch = decode_event_patch(input)?
+    let new_cursor = patch.cursor
+    let now = now_secs()
+    let ev = Shared.with_mutex(store, |mut s: SharedState| -> Result<Event, ApiErr> {
+        let idx = match state_event_index(s, id) {
+            .Some(i) => i,
+            .None => return .Err(api_err("no_such_event", "Event not found: $id")),
+        }
+        let ev = s.events[idx].apply(patch)
+        ev.modified = now.to_u64()
+        event_validate(ev, s.categories.clone(), s.plugins.clone(), s.hostname.clone())?
+        s.events[idx] = ev.clone()
+        db_put("event", ev.id, std.json.encode(ev.clone()))?
+        if new_cursor is .Some(c) {
+            state_set_cursor(mut s, ev.id, c)
+            db_put("cursor", ev.id, std.json.encode(Cursor { event_id: ev.id.clone(), cursor: c }))?
+        }
+        .Ok(ev)
+    })?
+    activity_add(store, "event", "Updated event: ${ev.title}", jnull())?
+    .Ok(ok_json(jnull()))
+}
+
+pub fn action_delete_event(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_priv(caller, "delete_events")?
+    let id = j_str(input, "id", "")
+    if id.len() == 0 { return .Err(api_err("id", "Event ID is required")) }
+    let title = Shared.with_mutex(store, |mut s: SharedState| -> Result<str, ApiErr> {
+        let idx = match state_event_index(s, id) {
+            .Some(i) => i,
+            .None => return .Err(api_err("no_such_event", "Event not found: $id")),
+        }
+        for j in s.active { if j.event == id { return .Err(api_err("active_jobs", "Event still has active jobs")) } }
+        let title = s.events[idx].title.clone()
+        let _ = s.events.remove(idx) ?? Event {}
+        if state_find_cursor(s, id) is .Some(ci) { let _ = s.cursors.remove(ci) ?? Cursor {} }
+        db_del("event", id)?
+        db_del("cursor", id)?
+        .Ok(title)
+    })?
+    activity_add(store, "event", "Deleted event: $title", jnull())?
+    .Ok(ok_json(jnull()))
+}
+
+// ---- helpers for JSON views and lists ----
+
+pub fn to_value<T: std.Json>(x: T) -> std.json.Value {
+    let text = std.json.encode(x)
+    std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 32u64) ?? .Null
+}
+
+pub fn values_of<T: std.Json>(xs: Vec<T>) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for x in xs { out.push(to_value(x)) }
+    out
+}
+
+// ---- categories ----
+
+pub fn action_get_categories(store: Shared<Mutex<SharedState>>, _input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let cats = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Category> { s.categories.clone() })
+    let o = std.json.object()
+    o.push("rows", j_array(values_of(cats)))
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_create_category(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_priv(caller, "edit_events")?
+    let patch = decode_category_patch(input)?
+    let now = now_secs()
+    let cat = Shared.with_mutex(store, |mut s: SharedState| -> Result<Category, ApiErr> {
+        let cat = (Category {}).apply(patch)
+        if !skcheduler.core.title_valid(cat.title) { return .Err(api_err("title", "Category title is required")) }
+        let custom = j_str(input, "id", "").trim()
+        if custom.len() > 0 {
+            if state_find_category(s, custom) is .Some(_) { return .Err(api_err("id", "Category ID already exists: $custom")) }
+            cat.id = custom.clone()
+        } else {
+            let ids: Vec<str> = []
+            for c in s.categories { ids.push(c.id.clone()) }
+            cat.id = unique_hex_id(mut s, 8, ids)
+        }
+        cat.created = now.to_u64()
+        cat.modified = now.to_u64()
+        cat.username = "admin".clone()
+        s.categories.push(cat.clone())
+        db_put("category", cat.id, std.json.encode(cat.clone()))?
+        .Ok(cat)
+    })?
+    activity_add(store, "category", "Created category: ${cat.title}", jnull())?
+    .Ok(ok_json(kv("id", jstrv(cat.id))))
+}
+
+pub fn action_update_category(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_priv(caller, "edit_events")?
+    let id = j_str(input, "id", "")
+    let patch = decode_category_patch(input)?
+    let now = now_secs()
+    let cat = Shared.with_mutex(store, |mut s: SharedState| -> Result<Category, ApiErr> {
+        let idx = match state_find_category(s, id) {
+            .Some(i) => i,
+            .None => return .Err(api_err("no_such_category", "Category not found: $id")),
+        }
+        let cat = s.categories[idx].apply(patch)
+        if !skcheduler.core.title_valid(cat.title) { return .Err(api_err("title", "Category title is required")) }
+        cat.modified = now.to_u64()
+        s.categories[idx] = cat.clone()
+        db_put("category", cat.id, std.json.encode(cat.clone()))?
+        .Ok(cat)
+    })?
+    activity_add(store, "category", "Updated category: ${cat.title}", jnull())?
+    .Ok(ok_json(jnull()))
+}
+
+pub fn action_delete_category(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_priv(caller, "edit_events")?
+    let id = j_str(input, "id", "")
+    if id == "general" { return .Err(api_err("category_in_use", "The default General category cannot be deleted")) }
+    let title = Shared.with_mutex(store, |mut s: SharedState| -> Result<str, ApiErr> {
+        let idx = match state_find_category(s, id) {
+            .Some(i) => i,
+            .None => return .Err(api_err("no_such_category", "Category not found: $id")),
+        }
+        for e in s.events { if e.category == id { return .Err(api_err("category_in_use", "Category is assigned to events")) } }
+        let title = s.categories[idx].title.clone()
+        let _ = s.categories.remove(idx) ?? Category {}
+        db_del("category", id)?
+        .Ok(title)
+    })?
+    activity_add(store, "category", "Deleted category: $title", jnull())?
+    .Ok(ok_json(jnull()))
+}
+
+// ---- plugins ----
+
+pub fn action_get_plugins(store: Shared<Mutex<SharedState>>, _input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let plugins = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Plugin> { s.plugins.clone() })
+    let o = std.json.object()
+    o.push("rows", j_array(values_of(plugins)))
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn plugins_param_valid(params: Vec<PluginParam>) -> bool {
+    for p in params { if p.id.trim().is_empty() { return false } }
+    true
+}
+
+pub fn action_create_plugin(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_priv(caller, "edit_events")?
+    let patch = decode_plugin_patch(input)?
+    let now = now_secs()
+    let plug = Shared.with_mutex(store, |mut s: SharedState| -> Result<Plugin, ApiErr> {
+        let plug = (Plugin {}).apply(patch)
+        if !skcheduler.core.title_valid(plug.title) { return .Err(api_err("title", "Plugin title is required")) }
+        if plug.executable.trim().len() == 0 { return .Err(api_err("executable", "Plugin executable is required")) }
+        if !plugins_param_valid(plug.params.clone()) { return .Err(api_err("params", "Every plugin parameter needs an id")) }
+        let custom = j_str(input, "id", "").trim()
+        if custom.len() > 0 {
+            if state_find_plugin(s, custom) is .Some(_) { return .Err(api_err("id", "Plugin ID already exists: $custom")) }
+            plug.id = custom.clone()
+        } else {
+            let ids: Vec<str> = []
+            for p in s.plugins { ids.push(p.id.clone()) }
+            plug.id = unique_hex_id(mut s, 8, ids)
+        }
+        plug.created = now.to_u64()
+        plug.modified = now.to_u64()
+        plug.username = "admin".clone()
+        s.plugins.push(plug.clone())
+        db_put("plugin", plug.id, std.json.encode(plug.clone()))?
+        .Ok(plug)
+    })?
+    activity_add(store, "plugin", "Created plugin: ${plug.title}", jnull())?
+    .Ok(ok_json(kv("id", jstrv(plug.id))))
+}
+
+pub fn action_update_plugin(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_priv(caller, "edit_events")?
+    let id = j_str(input, "id", "")
+    let patch = decode_plugin_patch(input)?
+    let now = now_secs()
+    let plug = Shared.with_mutex(store, |mut s: SharedState| -> Result<Plugin, ApiErr> {
+        let idx = match state_find_plugin(s, id) {
+            .Some(i) => i,
+            .None => return .Err(api_err("no_such_plugin", "Plugin not found: $id")),
+        }
+        let plug = s.plugins[idx].apply(patch)
+        if !skcheduler.core.title_valid(plug.title) { return .Err(api_err("title", "Plugin title is required")) }
+        if plug.executable.trim().len() == 0 { return .Err(api_err("executable", "Plugin executable is required")) }
+        if !plugins_param_valid(plug.params.clone()) { return .Err(api_err("params", "Every plugin parameter needs an id")) }
+        plug.modified = now.to_u64()
+        s.plugins[idx] = plug.clone()
+        db_put("plugin", plug.id, std.json.encode(plug.clone()))?
+        .Ok(plug)
+    })?
+    activity_add(store, "plugin", "Updated plugin: ${plug.title}", jnull())?
+    .Ok(ok_json(jnull()))
+}
+
+pub fn action_delete_plugin(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_priv(caller, "edit_events")?
+    let id = j_str(input, "id", "")
+    if id == "shell" || id == "http" { return .Err(api_err("plugin_in_use", "Built-in plugins cannot be deleted")) }
+    let title = Shared.with_mutex(store, |mut s: SharedState| -> Result<str, ApiErr> {
+        let idx = match state_find_plugin(s, id) {
+            .Some(i) => i,
+            .None => return .Err(api_err("no_such_plugin", "Plugin not found: $id")),
+        }
+        for e in s.events { if e.plugin == id { return .Err(api_err("plugin_in_use", "Plugin is used by events")) } }
+        let title = s.plugins[idx].title.clone()
+        let _ = s.plugins.remove(idx) ?? Plugin {}
+        db_del("plugin", id)?
+        .Ok(title)
+    })?
+    activity_add(store, "plugin", "Deleted plugin: $title", jnull())?
+    .Ok(ok_json(jnull()))
+}
+
+// ---- API keys ----
+
+pub fn action_get_api_keys(store: Shared<Mutex<SharedState>>, _input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_admin(caller)?
+    let keys = Shared.with_mutex(store, |mut s: SharedState| -> Vec<ApiKey> { s.api_keys.clone() })
+    let o = std.json.object()
+    o.push("rows", j_array(values_of(keys)))
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_create_api_key(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_admin(caller)?
+    let patch = decode_apikey_patch(input)?
+    let now = now_secs()
+    let key_obj = Shared.with_mutex(store, |mut s: SharedState| -> Result<ApiKey, ApiErr> {
+        let o = std.json.object()
+        // ApiKeyPatch holds title/description/enabled/privileges; build with defaults.
+        let mut_key: str = j_str(input, "key", "")
+        if mut_key.len() == 0 {
+            mut_key = random_id_hex(next_seed(mut s) ^ 0xa5a5a5a5u64, 32)
+        }
+        if state_find_api_key(s, mut_key) is .Some(_) { return .Err(api_err("id", "API key already exists")) }
+        let title = match patch.title { .Some(t) => t.clone(), .None => "" }
+        if !skcheduler.core.title_valid(title) { return .Err(api_err("title", "API key title is required")) }
+        let key = ApiKey {
+            key: mut_key.clone(),
+            id: mut_key.clone(),
+            title: title,
+            description: match patch.description { .Some(d) => d.clone(), .None => "" },
+            enabled: match patch.enabled { .Some(b) => b, .None => true },
+            privileges: match patch.privileges { .Some(p) => p, .None => Privileges {} },
+            created: now.to_u64(),
+            username: "admin".clone(),
+        }
+        s.api_keys.push(key.clone())
+        db_put("api_key", key.id, std.json.encode(key.clone()))?
+        .Ok(key)
+    })?
+    activity_add(store, "api_key", "Created API key: ${key_obj.title}", jnull())?
+    let extra = std.json.object()
+    extra.push("id", jstrv(key_obj.id))
+    extra.push("key", jstrv(key_obj.key))
+    .Ok(ok_json(extra.finish()))
+}
+
+pub fn action_update_api_key(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_admin(caller)?
+    let id = j_str(input, "id", "")
+    let patch = decode_apikey_patch(input)?
+    let key_obj = Shared.with_mutex(store, |mut s: SharedState| -> Result<ApiKey, ApiErr> {
+        let idx = match state_find_api_key(s, id) {
+            .Some(i) => i,
+            .None => return .Err(api_err("no_such_api_key", "API key not found")),
+        }
+        let old = s.api_keys[idx].clone()
+        let k = old.clone()
+        if patch.title is .Some(v) { k.title = v.clone() }
+        if patch.description is .Some(v) { k.description = v.clone() }
+        if patch.enabled is .Some(v) { k.enabled = v }
+        if patch.privileges is .Some(v) { k.privileges = v }
+        if !skcheduler.core.title_valid(k.title) { return .Err(api_err("title", "API key title is required")) }
+        if old.enabled && old.privileges.admin && (!k.enabled || !k.privileges.admin) {
+            let admins: u64 = 0
+            for other in s.api_keys { if other.enabled && other.privileges.admin && other.id != id { admins += 1 } }
+            if admins == 0 { return .Err(api_err("last_admin", "At least one enabled administrator key is required")) }
+        }
+        s.api_keys[idx] = k.clone()
+        db_put("api_key", k.id, std.json.encode(k.clone()))?
+        .Ok(k)
+    })?
+    activity_add(store, "api_key", "Updated API key: ${key_obj.title}", jnull())?
+    .Ok(ok_json(jnull()))
+}
+
+pub fn action_delete_api_key(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_admin(caller)?
+    let id = if j_str(input, "id", "").len() > 0 { j_str(input, "id", "") } else { j_str(input, "key", "") }
+    if id == caller.id { return .Err(api_err("api_key_in_use", "The API key used for this request cannot delete itself")) }
+    let title = Shared.with_mutex(store, |mut s: SharedState| -> Result<str, ApiErr> {
+        let idx = match state_find_api_key(s, id) {
+            .Some(i) => i,
+            .None => return .Err(api_err("no_such_api_key", "API key not found")),
+        }
+        let target = s.api_keys[idx].clone()
+        if target.enabled && target.privileges.admin {
+            let admins: u64 = 0
+            for other in s.api_keys { if other.enabled && other.privileges.admin && other.id != id { admins += 1 } }
+            if admins == 0 { return .Err(api_err("last_admin", "At least one enabled administrator key is required")) }
+        }
+        let _ = s.api_keys.remove(idx) ?? ApiKey {}
+        db_del("api_key", id)?
+        .Ok(target.title)
+    })?
+    activity_add(store, "api_key", "Deleted API key: $title", jnull())?
+    .Ok(ok_json(jnull()))
+}
+
+// ---- histories, logs, stats, dashboard, activity, queues ----
+
+pub fn jobs_page(rows: Vec<Job>, offset: u64, limit: u64) -> std.json.Value {
+    // rows are expected newest-first already.
+    let total = rows.len()
+    let start = std.num.min(offset, total)
+    let end = std.num.min(start + limit, total)
+    let page: Vec<Job> = rows.slice(start, end)
+    let o = std.json.object()
+    o.push("rows", j_array(values_of(page)))
+    let l = std.json.object()
+    l.push("length", ju64v(total))
+    o.push("list", l.finish())
+    o.finish()
+}
+
+pub fn history_newest(s: SharedState) -> Vec<Job> {
+    let out: Vec<Job> = []
+    let n = s.history.len()
+    let i = n
+    while i > 0 {
+        i -= 1
+        out.push(s.history[i].clone())
+    }
+    out
+}
+
+pub fn action_get_history(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let rows = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> { history_newest(s) })
+    let page = jobs_page(rows, j_u64(input, "offset", 0), j_u64(input, "limit", 50))
+    let o = std.json.object()
+    if page is .Object { keys, values } { for i in 0..keys.len() { o.push(keys[i].clone(), values[i].clone()) } }
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_get_event_history(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let eid = j_str(input, "id", "")
+    let rows = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> {
+        let all = history_newest(s)
+        let out: Vec<Job> = []
+        for j in all { if j.event == eid { out.push(j.clone()) } }
+        out
+    })
+    let page = jobs_page(rows, j_u64(input, "offset", 0), j_u64(input, "limit", 50))
+    let o = std.json.object()
+    if page is .Object { keys, values } { for i in 0..keys.len() { o.push(keys[i].clone(), values[i].clone()) } }
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_get_job_status(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let id = j_str(input, "id", "")
+    let job = Shared.with_mutex(store, |mut s: SharedState| -> Option<Job> { find_job(s, id) })
+    match job {
+        .Some(j) => {
+            let o = std.json.object()
+            o.push("job", to_value(j))
+            .Ok(ok_json(o.finish()))
+        },
+        .None => .Err(api_err("no_such_job", "Job not found: $id")),
+    }
+}
+
+pub fn action_get_active_jobs(store: Shared<Mutex<SharedState>>, _input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let jobs = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> {
+        let out: Vec<Job> = []
+        for j in s.active { if j.status == "active" || j.status == "aborting" { out.push(j.clone()) } }
+        out
+    })
+    let o = std.json.object()
+    let jm = std.json.object()
+    for j in jobs { jm.push(j.id.clone(), to_value(j)) }
+    o.push("jobs", jm.finish())
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_get_job_log(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs } {
+    require_priv(caller, "view")?
+    let id = j_str(input, "id", "")
+    let log_file = Shared.with_mutex(store, |mut s: SharedState| -> Result<str, ApiErr> {
+        match find_job(s, id) {
+            .Some(j) => .Ok(j.log_file.clone()),
+            .None => .Err(api_err("no_such_job", "Job not found: $id")),
+        }
+    })?
+    let offset = j_u64(input, "offset", 0)
+    let limit = j_u64(input, "limit", 2_000_000u64)
+    let full = try { std.sys.Fs.read_text(log_file)? } catch { _ => "" }
+    let size = full.len()
+    let start = std.num.min(offset, size)
+    let end = std.num.min(start + limit, size)
+    let chunk = if start <= end { full[start..end].clone() } else { "" }
+    let o = std.json.object()
+    o.push("id", jstrv(id))
+    o.push("log", jstrv(chunk))
+    o.push("size", ju64v(size))
+    o.push("offset", ju64v(start))
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_get_activity(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let all = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Activity> {
+        let out: Vec<Activity> = []
+        let n = s.activity.len()
+        let i = n
+        while i > 0 { i -= 1; out.push(s.activity[i].clone()) }
+        out
+    })
+    let offset = j_u64(input, "offset", 0)
+    let limit = j_u64(input, "limit", 100)
+    let total = all.len()
+    let start = std.num.min(offset, total)
+    let end = std.num.min(start + limit, total)
+    let o = std.json.object()
+    o.push("rows", j_array(values_of(all.slice(start, end))))
+    let l = std.json.object()
+    l.push("length", ju64v(total))
+    o.push("list", l.finish())
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_get_queues(store: Shared<Mutex<SharedState>>, _input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let queued = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> { s.queue.clone() })
+    let q = std.json.object()
+    let seen: Vec<str> = []
+    for i in 0..queued.len() {
+        if !seen.contains(queued[i].event.clone()) { seen.push(queued[i].event.clone()) }
+    }
+    for eid in seen {
+        let arr: Vec<std.json.Value> = []
+        for j in queued { if j.event == eid { arr.push(jstrv(j.id)) } }
+        q.push(eid, j_array(arr))
+    }
+    let o = std.json.object()
+    o.push("queues", q.finish())
+    o.push("rows", j_array(values_of(queued)))
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_flush_queue(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_priv(caller, "run_events")?
+    let eid = j_str(input, "id", "")
+    let now = now_secs_f()
+    let flushed = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> {
+        let keep: Vec<Job> = []
+        let out: Vec<Job> = []
+        for j in s.queue {
+            if eid.len() == 0 || j.event == eid {
+                let f = j.clone()
+                f.status = "aborted".clone()
+                f.aborted = true
+                f.complete = true
+                f.code = 999i64
+                f.description = "Job flushed from queue".clone()
+                f.time_end = now
+                f.elapsed = if f.time_start > 0.0 { now - f.time_start } else { 0.0 }
+                s.history.push(f.clone())
+                out.push(f)
+            } else {
+                keep.push(j.clone())
+            }
+        }
+        s.queue = keep
+        out
+    })
+    for j in flushed {
+        let _ = db_put("history", j.id.clone(), std.json.encode(j.clone()))
+    }
+    .Ok(ok_json(jnull()))
+}
+
+pub fn action_get_event_stats(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let eid = j_str(input, "id", "")
+    let (ev_opt, all_rows) = Shared.with_mutex(store, |mut s: SharedState| -> (Option<Event>, Vec<Job>) {
+        let ev: Option<Event> = match state_event_index(s, eid) { .Some(i) => .Some(s.events[i].clone()), .None => .None }
+        let all = history_newest(s)
+        let rows: Vec<Job> = []
+        for j in all { if j.event == eid && rows.len() < 50 { rows.push(j.clone()) } }
+        (ev, rows)
+    })
+    let ev = match ev_opt { .Some(e) => e, .None => return .Err(api_err("no_such_event", "Event not found: $eid")) }
+    let total = all_rows.len()
+    let success: u64 = 0
+    let fail: u64 = 0
+    let sum_elapsed: f64 = 0.0
+    let sum_cpu: f64 = 0.0
+    let sum_mem: f64 = 0.0
+    let sum_log: f64 = 0.0
+    let cpu_n: u64 = 0
+    let mem_n: u64 = 0
+    for j in all_rows {
+        if j.status == "complete" && j.code == 0 { success += 1 } else { fail += 1 }
+        sum_elapsed += j.elapsed
+        sum_log += j.log_file_size.to_f64()
+        if j.cpu.count > 0 { sum_cpu += j.cpu.total / j.cpu.count.to_f64(); cpu_n += 1 }
+        if j.mem.count > 0 { sum_mem += j.mem.total / j.mem.count.to_f64(); mem_n += 1 }
+    }
+    let rate: f64 = if total > 0 { success.to_f64() * 100.0 / total.to_f64() } else { 0.0 }
+    let stats = std.json.object()
+    stats.push("total", ju64v(total))
+    stats.push("success", ju64v(success))
+    stats.push("fail", ju64v(fail))
+    stats.push("success_rate", jf64v(rate))
+    stats.push("avg_elapsed", jf64v(if total > 0 { sum_elapsed / total.to_f64() } else { 0.0 }))
+    stats.push("avg_cpu", jf64v(if cpu_n > 0 { sum_cpu / cpu_n.to_f64() } else { 0.0 }))
+    stats.push("avg_mem", jf64v(if mem_n > 0 { sum_mem / mem_n.to_f64() } else { 0.0 }))
+    stats.push("avg_log_size", jf64v(if total > 0 { sum_log / total.to_f64() } else { 0.0 }))
+    if total > 0 {
+        stats.push("last_result", jstrv(if success > 0 && all_rows[0].code == 0 && all_rows[0].status == "complete" { "success" } else { "fail" }))
+        stats.push("last_run", jf64v(all_rows[0].time_end))
+    } else {
+        stats.push("last_result", jstrv("none"))
+        stats.push("last_run", jf64v(0.0))
+    }
+    let o = std.json.object()
+    o.push("event", to_value(ev))
+    o.push("stats", stats.finish())
+    o.push("history", j_array(values_of(all_rows)))
+    .Ok(ok_json(o.finish()))
+}
+
+// ---- settings, master state, dashboard, status ----
+
+pub fn settings_public(settings: Settings) -> std.json.Value {
+    let v = to_value(settings)
+    // Never expose the SMTP password; show whether one is set.
+    if v is .Object { keys, values } {
+        let o = std.json.object()
+        for i in 0..keys.len() {
+            if keys[i] != "smtp_pass" { o.push(keys[i].clone(), values[i].clone()) }
+        }
+        o.push("smtp_pass_set", .Bool { value: settings.smtp_pass.len() > 0 })
+        return o.finish()
+    }
+    .Null
+}
+
+pub fn action_get_settings(store: Shared<Mutex<SharedState>>, _input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let settings = Shared.with_mutex(store, |mut s: SharedState| -> Settings { s.settings.clone() })
+    let o = std.json.object()
+    o.push("settings", settings_public(settings))
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_update_settings(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db } {
+    require_admin(caller)?
+    let settings = Shared.with_mutex(store, |mut s: SharedState| -> Settings {
+        let cur = s.settings.clone()
+        if j_has(input, "smtp_hostname") { cur.smtp_hostname = j_str(input, "smtp_hostname", "") }
+        if j_has(input, "smtp_port") { cur.smtp_port = j_u64(input, "smtp_port", 25) }
+        if j_has(input, "smtp_user") { cur.smtp_user = j_str(input, "smtp_user", "") }
+        if j_has(input, "smtp_pass") { cur.smtp_pass = j_str(input, "smtp_pass", "") }
+        if j_has(input, "smtp_tls") { cur.smtp_tls = flag_from(input, "smtp_tls", false) }
+        if j_has(input, "email_from") { cur.email_from = j_str(input, "email_from", "skcheduler@localhost") }
+        if j_has(input, "base_app_url") { cur.base_app_url = j_str(input, "base_app_url", cur.base_app_url.clone()) }
+        if j_has(input, "universal_web_hook") { cur.universal_web_hook = j_str(input, "universal_web_hook", "") }
+        if j_has(input, "max_jobs") { cur.max_jobs = j_u64(input, "max_jobs", 0) }
+        if j_has(input, "list_row_max") { cur.list_row_max = j_u64(input, "list_row_max", 10000) }
+        if j_has(input, "job_data_expire_days") { cur.job_data_expire_days = j_u64(input, "job_data_expire_days", 90) }
+        if j_has(input, "default_timeout") { cur.default_timeout = j_u64(input, "default_timeout", 0) }
+        if j_has(input, "default_env") { cur.default_env = j_str(input, "default_env", "") }
+        s.settings = cur.clone()
+        cur
+    })
+    let _ = db_put("settings", "settings", std.json.encode(settings))
+    .Ok(ok_json(jnull()))
+}
+
+pub fn action_get_master_state(store: Shared<Mutex<SharedState>>, _input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "view")?
+    let enabled = Shared.with_mutex(store, |mut s: SharedState| -> bool { s.scheduler_enabled })
+    let st = std.json.object()
+    st.push("enabled", ju64v(if enabled { 1 } else { 0 }))
+    let o = std.json.object()
+    o.push("state", st.finish())
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_update_master_state(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_priv(caller, "state_update")?
+    let raw = j_i64(input, "enabled", -1)
+    if raw != 0 && raw != 1 { return .Err(api_err("validation", "enabled must be 0 or 1")) }
+    let enabled = raw == 1
+    Shared.with_mutex(store, |mut s: SharedState| { s.scheduler_enabled = enabled })
+    let _ = db_put("settings", "scheduler_enabled", if enabled { "1".clone() } else { "0".clone() })
+    activity_add(store, "scheduler", if enabled { "Scheduler enabled" } else { "Scheduler disabled" }, jnull())?
+    .Ok(ok_json(jnull()))
+}
+
+pub fn action_get_dashboard(store: Shared<Mutex<SharedState>>, _input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { std.sys.Clock, std.sys.Fs } {
+    require_priv(caller, "view")?
+    let now = now_secs()
+    let (ev_count, cat_count, plug_count, active_jobs, queue_jobs, history, events, plugins, categories) = Shared.with_mutex(store, |mut s: SharedState| -> (u64, u64, u64, Vec<Job>, Vec<Job>, Vec<Job>, Vec<Event>, Vec<Plugin>, Vec<Category>) {
+        (s.events.len(), s.categories.len(), s.plugins.len(), s.active.clone(), s.queue.clone(), history_newest(s), s.events.clone(), s.plugins.clone(), s.categories.clone())
+    })
+    let midnight = floor_minute(now) - 86_400i64
+    let completed_today: u64 = 0
+    let failed_today: u64 = 0
+    let sum_elapsed: f64 = 0.0
+    let mut_count: u64 = 0
+    for j in history {
+        if j.time_end.to_i64() >= midnight && j.complete {
+            mut_count += 1
+            if j.code == 0 && j.status == "complete" { completed_today += 1 } else { failed_today += 1 }
+            sum_elapsed += j.elapsed
+        }
+    }
+    let total_today = completed_today + failed_today
+    let stats = std.json.object()
+    stats.push("events", ju64v(ev_count))
+    stats.push("categories", ju64v(cat_count))
+    stats.push("plugins", ju64v(plug_count))
+    stats.push("jobs_completed_today", ju64v(completed_today))
+    stats.push("jobs_failed_today", ju64v(failed_today))
+    stats.push("success_rate", jf64v(if total_today > 0 { completed_today.to_f64() * 100.0 / total_today.to_f64() } else { 0.0 }))
+    stats.push("avg_job_duration", jf64v(if mut_count > 0 { sum_elapsed / mut_count.to_f64() } else { 0.0 }))
+    stats.push("active_jobs", ju64v(active_jobs.len()))
+    stats.push("queued_jobs", ju64v(queue_jobs.len()))
+    // Upcoming occurrences in the next 24h for enabled scheduled events.
+    let upcoming: Vec<std.json.Value> = []
+    for e in events {
+        if !e.enabled { continue }
+        let parsed: Option<skcheduler.core.Timing> = try {
+            skcheduler.core.parse_timing_value(e.timing)?
+        } catch {
+            skcheduler.core.TimingError { .. } => .None,
+        }
+        let timing: skcheduler.core.Timing = match parsed { .Some(t) => t, .None => continue }
+        let tz = try { skcheduler.core.load_timezone(e.timezone)? } catch { _ => continue }
+        let next = skcheduler.core.next_match(timing, now - 1i64, tz) ?? continue
+        if next <= now + 86_400i64 {
+            let cat_title = {
+                let t = ""
+                for c in categories { if c.id == e.category { t = c.title.clone() } }
+                t
+            }
+            let plug_title = {
+                let t = ""
+                for p in plugins { if p.id == e.plugin { t = p.title.clone() } }
+                t
+            }
+            let item = std.json.object()
+            item.push("id", jstrv(e.id))
+            item.push("title", jstrv(e.title))
+            item.push("category", jstrv(e.category))
+            item.push("category_title", jstrv(cat_title))
+            item.push("plugin", jstrv(e.plugin))
+            item.push("plugin_title", jstrv(plug_title))
+            item.push("time", ji64v(next))
+            item.push("scheduled_time", ji64v(next))
+            item.push("countdown", ji64v(next - now))
+            upcoming.push(item.finish())
+        }
+    }
+    let q = std.json.object()
+    let seen: Vec<str> = []
+    for i in 0..queue_jobs.len() {
+        if !seen.contains(queue_jobs[i].event.clone()) { seen.push(queue_jobs[i].event.clone()) }
+    }
+    for eid in seen {
+        let arr: Vec<std.json.Value> = []
+        for j in queue_jobs { if j.event == eid { arr.push(jstrv(j.id)) } }
+        q.push(eid, j_array(arr))
+    }
+    let o = std.json.object()
+    o.push("stats", stats.finish())
+    o.push("active", j_array(values_of(active_jobs)))
+    o.push("queued", j_array(values_of(queue_jobs)))
+    o.push("upcoming", j_array(upcoming))
+    o.push("queues", q.finish())
+    .Ok(ok_json(o.finish()))
+}
+
+// ---- job construction and run_event ----
+
+pub fn j_drop_key(v: std.json.Value, key: str) -> std.json.Value {
+    if v is .Object { keys, values } {
+        let o = std.json.object()
+        for i in 0..keys.len() {
+            if keys[i] != key { o.push(keys[i].clone(), values[i].clone()) }
+        }
+        return o.finish()
+    }
+    jnull()
+}
+
+pub fn ov_u64(ov: std.json.Value, key: str, fallback: u64) -> u64 {
+    if j_has(ov, key) { j_u64(ov, key, fallback) } else { fallback }
+}
+
+pub fn ov_str(ov: std.json.Value, key: str, fallback: str) -> str {
+    if j_has(ov, key) { j_str(ov, key, fallback.clone()) } else { fallback.clone() }
+}
+
+pub fn make_job(mut s: SharedState, e: Event, c: Category, p: Plugin, source: str, now_job: i64, ov: std.json.Value, now_f: f64) -> Job {
+    let id = state_new_job_id(mut s)
+    let base_params = if e.params.is_object() { e.params.clone() } else { jnull() }
+    let raw_over = j_owned(ov.clone(), "params", jnull())
+    let mut_over = if raw_over.is_object() { raw_over.clone() } else { jnull() }
+    // Cronicle never lets run_event override the saved event's script parameter.
+    if mut_over.is_object() { mut_over = j_drop_key(mut_over, "script") }
+    let params = j_merge(base_params, mut_over)
+
+    let timeout = ov_u64(ov.clone(), "timeout", e.timeout)
+    let retries = ov_u64(ov.clone(), "retries", e.retries)
+    let retry_delay = ov_u64(ov.clone(), "retry_delay", e.retry_delay)
+    let mut_cpu = ov_u64(ov.clone(), "cpu_limit", e.cpu_limit)
+    let mut_cpu_s = ov_u64(ov.clone(), "cpu_sustain", e.cpu_sustain)
+    let mut_mem = ov_u64(ov.clone(), "memory_limit", e.memory_limit)
+    let mut_mem_s = ov_u64(ov.clone(), "memory_sustain", e.memory_sustain)
+    let log_max = ov_u64(ov.clone(), "log_max_size", e.log_max_size)
+    let cpu_limit = if mut_cpu > 0 { mut_cpu } else { c.cpu_limit }
+    let cpu_sustain = if mut_cpu > 0 { mut_cpu_s } else if c.cpu_limit > 0 { c.cpu_sustain } else { 0 }
+    let memory_limit = if mut_mem > 0 { mut_mem } else { c.memory_limit }
+    let memory_sustain = if mut_mem > 0 { mut_mem_s } else if c.memory_limit > 0 { c.memory_sustain } else { 0 }
+    let n_success = ov_str(ov.clone(), "notify_success", e.notify_success.clone())
+    let n_fail = ov_str(ov.clone(), "notify_fail", e.notify_fail.clone())
+    let web_hook = ov_str(ov.clone(), "web_hook", e.web_hook.clone())
+    let notes = ov_str(ov.clone(), "notes", e.notes.clone())
+    let notify_success = if n_success.len() > 0 { n_success } else { c.notify_success.clone() }
+    let notify_fail = if n_fail.len() > 0 { n_fail } else { c.notify_fail.clone() }
+    let webhook = if web_hook.len() > 0 { web_hook } else { c.web_hook.clone() }
+    let job_now: i64 = if j_has(ov.clone(), "now") { j_i64(ov.clone(), "now", now_job) } else { now_job }
+    let tgt = ov_str(ov.clone(), "target", e.target.clone())
+    Job {
+        id: id.clone(),
+        event: e.id.clone(),
+        event_title: e.title.clone(),
+        category: e.category.clone(),
+        category_title: c.title.clone(),
+        plugin: e.plugin.clone(),
+        plugin_title: p.title.clone(),
+        target: tgt,
+        hostname: s.hostname.clone(),
+        command: "".clone(),
+        params: params,
+        now: job_now,
+        source: source.clone(),
+        pid: 0,
+        log_file: "${s.logs_dir}/${id}.log",
+        log_file_size: 0,
+        time_start: 0.0,
+        time_end: 0.0,
+        elapsed: 0.0,
+        complete: false,
+        status: "pending".clone(),
+        code: 0i64,
+        description: "".clone(),
+        progress: 0.0,
+        perf: "".clone(),
+        attempts: 0,
+        retries_left: retries,
+        aborted: false,
+        timed_out: false,
+        timeout: timeout,
+        retries: retries,
+        retry_delay: retry_delay,
+        detached: e.detached,
+        catch_up: e.catch_up,
+        multiplex: e.multiplex,
+        queue: e.queue,
+        chain: if e.chain_disabled { "" } else { e.chain.clone() },
+        chain_error: if e.chain_disabled { "" } else { e.chain_error.clone() },
+        chain_disabled: e.chain_disabled,
+        chain_params: jnull(),
+        web_hook: webhook,
+        notes: notes,
+        notify_success: notify_success,
+        notify_fail: notify_fail,
+        cpu_limit: cpu_limit,
+        cpu_sustain: cpu_sustain,
+        memory_limit: memory_limit,
+        memory_sustain: memory_sustain,
+        log_max_size: log_max,
+        timezone: e.timezone.clone(),
+        algo: e.algo.clone(),
+        cpu: Usage {},
+        mem: Usage {},
+        cursor: 0,
+        next_attempt_at: 0.0,
+    }
+}
+
+pub fn action_run_event(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, sql.Db, std.sys.Clock } {
+    require_priv(caller, "run_events")?
+    let key = if j_str(input, "id", "").len() > 0 { j_str(input, "id", "") } else { j_str(input, "title", "") }
+    if key.len() == 0 { return .Err(api_err("id", "Event id or title is required")) }
+    let now_f = now_secs_f()
+    let now_s = now_f.to_i64()
+    let src = if caller.title.len() > 0 { "API (${caller.title})".clone() } else { "API".clone() }
+    let (job, qcount, include_q) = Shared.with_mutex(store, |mut s: SharedState| -> Result<(Job, u64, bool), ApiErr> {
+        let ei = match state_find_event(s, key) {
+            .Some(i) => i,
+            .None => return .Err(api_err("no_such_event", "Event not found: $key")),
+        }
+        let e = s.events[ei].clone()
+        let ci = match state_find_category(s, e.category) {
+            .Some(i) => i,
+            .None => return .Err(api_err("category", "Category not found: ${e.category}")),
+        }
+        let pi = match state_find_plugin(s, e.plugin) {
+            .Some(i) => i,
+            .None => return .Err(api_err("plugin", "Plugin not found: ${e.plugin}")),
+        }
+        let c = s.categories[ci].clone()
+        let p = s.plugins[pi].clone()
+        // Validate a local/known target override.
+        let tgt = j_str(input, "target", "")
+        if tgt.len() > 0 && !(tgt == "local" || tgt == "all" || tgt == "main" || tgt == "primary" || tgt == s.hostname) {
+            return .Err(api_err("target", "Unknown target '$tgt' (skcheduler only runs jobs locally)"))
+        }
+        let job = make_job(mut s, e.clone(), c.clone(), p.clone(), src.clone(), now_s, input.clone(), now_f)
+        let can = p.enabled && c.enabled && state_can_start(s, e.clone(), c.clone(), s.settings.max_jobs)
+        if can {
+            s.pending.push(job.clone())
+        } else if e.queue || e.catch_up {
+            job.status = "queued".clone()
+            s.queue.push(job.clone())
+        } else {
+            s.pending.push(job.clone())
+        }
+        let qn = state_queue_count(s, e.id)
+        .Ok((job, qn, e.queue || e.catch_up || qn > 0))
+    })?
+    let arr: Vec<std.json.Value> = [jstrv(job.id.clone())]
+    let extra = std.json.object()
+    extra.push("ids", j_array(arr))
+    if include_q { extra.push("queue", ju64v(qcount)) }
+    let _ = activity_add(store, "job", "Queued job ${job.id} for event: ${job.event_title}", jnull())
+    .Ok(ok_json(extra.finish()))
+}
+
+// Allowed in-flight job properties for update_job / update_jobs.
+pub fn job_update_keys() -> Vec<str> {
+    ["title".clone(), "timeout".clone(), "retries".clone(), "retry_delay".clone(), "chain".clone(), "chain_error".clone(),
+     "notify_success".clone(), "notify_fail".clone(), "web_hook".clone(), "cpu_limit".clone(), "cpu_sustain".clone(),
+     "memory_limit".clone(), "memory_sustain".clone(), "log_max_size".clone()]
+}
+
+pub fn validate_job_updates(upd: std.json.Value) -> Result<(), ApiErr> {
+    if !upd.is_object() { return .Err(api_err("validation", "updates must be a JSON object")) }
+    let allowed = job_update_keys()
+    for k in j_keys(upd.clone()) {
+        if k == "id" || k == "api_key" { return .Err(api_err("validation", "Property '$k' cannot be updated")) }
+        if !allowed.contains(k.clone()) { return .Err(api_err("validation", "Unsupported job property: $k")) }
+    }
+    .Ok(())
+}
+
+pub fn apply_job_updates(job: Job, upd: std.json.Value) -> Job {
+    let out = job.clone()
+    if j_has(upd.clone(), "title") { out.event_title = j_str(upd.clone(), "title", out.event_title.clone()) }
+    if j_has(upd.clone(), "timeout") { out.timeout = j_u64(upd.clone(), "timeout", out.timeout) }
+    if j_has(upd.clone(), "retries") { out.retries = j_u64(upd.clone(), "retries", out.retries); out.retries_left = out.retries }
+    if j_has(upd.clone(), "retry_delay") { out.retry_delay = j_u64(upd.clone(), "retry_delay", out.retry_delay) }
+    if j_has(upd.clone(), "chain") { out.chain = j_str(upd.clone(), "chain", out.chain.clone()) }
+    if j_has(upd.clone(), "chain_error") { out.chain_error = j_str(upd.clone(), "chain_error", out.chain_error.clone()) }
+    if j_has(upd.clone(), "notify_success") { out.notify_success = j_str(upd.clone(), "notify_success", out.notify_success.clone()) }
+    if j_has(upd.clone(), "notify_fail") { out.notify_fail = j_str(upd.clone(), "notify_fail", out.notify_fail.clone()) }
+    if j_has(upd.clone(), "web_hook") { out.web_hook = j_str(upd.clone(), "web_hook", out.web_hook.clone()) }
+    if j_has(upd.clone(), "cpu_limit") { out.cpu_limit = j_u64(upd.clone(), "cpu_limit", out.cpu_limit) }
+    if j_has(upd.clone(), "cpu_sustain") { out.cpu_sustain = j_u64(upd.clone(), "cpu_sustain", out.cpu_sustain) }
+    if j_has(upd.clone(), "memory_limit") { out.memory_limit = j_u64(upd.clone(), "memory_limit", out.memory_limit) }
+    if j_has(upd.clone(), "memory_sustain") { out.memory_sustain = j_u64(upd.clone(), "memory_sustain", out.memory_sustain) }
+    if j_has(upd.clone(), "log_max_size") { out.log_max_size = j_u64(upd.clone(), "log_max_size", out.log_max_size) }
+    out
+}
+
+pub fn action_update_job(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "edit_events")?
+    let id = j_str(input, "id", "")
+    if id.len() == 0 { return .Err(api_err("id", "Job ID is required")) }
+    // Reject unsupported top-level keys other than id and api_key.
+    for k in j_keys(input.clone()) {
+        if k != "id" && k != "api_key" && !job_update_keys().contains(k.clone()) {
+            return .Err(api_err("validation", "Unsupported job property: $k"))
+        }
+    }
+    validate_job_updates(input.clone())?
+    let count = Shared.with_mutex(store, |mut s: SharedState| -> Result<u64, ApiErr> {
+        let mut_n: u64 = 0
+        if find_active_index(s, id) is .Some(i) {
+            let old = s.active[i]
+            let updated = apply_job_updates(old.clone(), input.clone())
+            if updated.retries != old.retries { updated.retries_left = updated.retries - (old.attempts - 1) }
+            s.active[i] = updated
+            mut_n += 1
+        }
+        if find_queued_index(s, id) is .Some(i) {
+            s.queue[i] = apply_job_updates(s.queue[i].clone(), input.clone())
+            mut_n += 1
+        }
+        if find_pending_index(s, id) is .Some(i) {
+            s.pending[i] = apply_job_updates(s.pending[i].clone(), input.clone())
+            mut_n += 1
+        }
+        if mut_n == 0 { return .Err(api_err("no_such_job", "Active or pending job not found: $id")) }
+        .Ok(mut_n)
+    })?
+    let _ = count
+    .Ok(ok_json(jnull()))
+}
+
+pub fn job_selector_match(j: Job, sel_id: str, sel_event: str, sel_cat: str, sel_plugin: str) -> bool {
+    (sel_id.len() == 0 || j.id == sel_id)
+        && (sel_event.len() == 0 || j.event == sel_event)
+        && (sel_cat.len() == 0 || j.category == sel_cat)
+        && (sel_plugin.len() == 0 || j.plugin == sel_plugin)
+}
+
+pub fn action_update_jobs(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+    require_priv(caller, "edit_events")?
+    let upd = j_owned(input.clone(), "updates", jnull())
+    validate_job_updates(upd.clone())?
+    let sel_event = j_str(input.clone(), "event", "")
+    let sel_cat = j_str(input.clone(), "category", "")
+    let sel_plugin = j_str(input.clone(), "plugin", "")
+    let sel_id = j_str(input.clone(), "id", "")
+    let count = Shared.with_mutex(store, |mut s: SharedState| -> u64 {
+        let n: u64 = 0
+        for i in 0..s.active.len() {
+            if job_selector_match(s.active[i].clone(), sel_id.clone(), sel_event.clone(), sel_cat.clone(), sel_plugin.clone()) {
+                s.active[i] = apply_job_updates(s.active[i].clone(), upd.clone()); n += 1
+            }
+        }
+        for i in 0..s.queue.len() {
+            if job_selector_match(s.queue[i].clone(), sel_id.clone(), sel_event.clone(), sel_cat.clone(), sel_plugin.clone()) {
+                s.queue[i] = apply_job_updates(s.queue[i].clone(), upd.clone()); n += 1
+            }
+        }
+        for i in 0..s.pending.len() {
+            if job_selector_match(s.pending[i].clone(), sel_id.clone(), sel_event.clone(), sel_cat.clone(), sel_plugin.clone()) {
+                s.pending[i] = apply_job_updates(s.pending[i].clone(), upd.clone()); n += 1
+            }
+        }
+        n
+    })
+    let o = std.json.object()
+    o.push("count", ju64v(count))
+    .Ok(ok_json(o.finish()))
+}
+
+pub fn action_abort_job(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+    require_priv(caller, "abort_events")?
+    let id = j_str(input, "id", "")
+    if id.len() == 0 { return .Err(api_err("id", "Job ID is required")) }
+    let now_f = now_secs_f()
+    let state_res = Shared.with_mutex(store, |mut s: SharedState| -> Result<str, ApiErr> {
+        if find_active_index(s, id) is .Some(i) {
+            s.active[i].status = "aborting".clone()
+            return .Ok("active".clone())
+        }
+        if find_queued_index(s, id) is .Some(i) {
+            let j = s.queue[i].clone()
+            let _ = s.queue.remove(i) ?? Job {}
+            let f = j.clone()
+            f.complete = true
+            f.aborted = true
+            f.status = "aborted".clone()
+            f.code = 999i64
+            f.description = "Job aborted by user".clone()
+            f.time_end = now_f
+            f.elapsed = if f.time_start > 0.0 { now_f - f.time_start } else { 0.0 }
+            s.history.push(f.clone())
+            db_put("history", f.id.clone(), std.json.encode(f.clone()))?
+            return .Ok("done".clone())
+        }
+        if find_pending_index(s, id) is .Some(i) {
+            let j = s.pending[i].clone()
+            let _ = s.pending.remove(i) ?? Job {}
+            let f = j.clone()
+            f.complete = true
+            f.aborted = true
+            f.status = "aborted".clone()
+            f.code = 999i64
+            f.description = "Job aborted by user".clone()
+            f.time_end = now_f
+            f.elapsed = 0.0
+            s.history.push(f.clone())
+            db_put("history", f.id.clone(), std.json.encode(f.clone()))?
+            return .Ok("done".clone())
+        }
+        .Err(api_err("no_such_job", "Active or queued job not found: $id"))
+    })?
+    let _ = state_res
+    let _ = activity_add(store, "job", "Aborted job: ${id}", jnull())
+    .Ok(ok_json(jnull()))
+}
+
+// ---- scheduler pass and attempt finalization ----
+
+pub fn scheduler_pass(store: Shared<Mutex<SharedState>>, minute_ts: i64) -> Result<(), ApiErr> needs { std.sys.Fs, sql.Db, std.sys.Clock } {
+    Shared.with_mutex(store, |mut s: SharedState| -> Result<(), ApiErr> {
+        if !s.scheduler_enabled { return .Ok(()) }
+        let now_f = now_secs_f()
+        let n = s.events.len()
+        for idx in 0..n {
+            let e = s.events[idx].clone()
+            if !e.enabled { continue }
+            let ci = match state_find_category(s, e.category) { .Some(i) => i, .None => continue }
+            let pi = match state_find_plugin(s, e.plugin) { .Some(i) => i, .None => continue }
+            let c = s.categories[ci].clone()
+            let p = s.plugins[pi].clone()
+            if !c.enabled || !p.enabled { continue }
+            let parsed: Option<skcheduler.core.Timing> = try {
+                skcheduler.core.parse_timing_value(e.timing.clone())?
+            } catch {
+                skcheduler.core.TimingError { .. } => continue,
+            }
+            let timing = match parsed { .Some(t) => t, .None => continue }
+            let tz = try { skcheduler.core.load_timezone(e.timezone.clone())? } catch { _ => continue }
+            let old_cursor: i64 = state_get_cursor(s, e.id) ?? floor_minute(e.modified.to_i64())
+            let mut_new_cursor: i64 = minute_ts
+            if e.catch_up {
+                let due = skcheduler.core.matching_minutes_between(timing, old_cursor, minute_ts, tz, 200u64)
+                for due_i in 0..due.len() {
+                    let m = due[due_i]
+                    let job = make_job(mut s, e.clone(), c.clone(), p.clone(), "Scheduler".clone(), m, jnull(), now_f)
+                    s.pending.push(job)
+                }
+                if due.len() >= 200u64 {
+                    mut_new_cursor = due[due.len() - 1u64]
+                }
+            } else {
+                let lp = skcheduler.core.local_parts(minute_ts, tz)
+                if skcheduler.core.matches_civil(timing, lp.year, lp.month, lp.day, lp.weekday, lp.hour, lp.minute) {
+                    let job = make_job(mut s, e.clone(), c.clone(), p.clone(), "Scheduler".clone(), minute_ts, jnull(), now_f)
+                    s.pending.push(job)
+                }
+            }
+            if mut_new_cursor != old_cursor {
+                state_set_cursor(mut s, e.id, mut_new_cursor)
+                db_put("cursor", e.id, std.json.encode(Cursor { event_id: e.id.clone(), cursor: mut_new_cursor }))?
+            }
+        }
+        .Ok(())
+    })
+}
+
+pub fn register_active(store: Shared<Mutex<SharedState>>, job: Job) {
+    Shared.with_mutex(store, |mut s: SharedState| {
+        if find_active_index(s, job.id) is .Some(i) {
+            s.active[i] = job.clone()
+        } else {
+            s.active.push(job.clone())
+        }
+    })
+}
+
+pub fn sync_active(store: Shared<Mutex<SharedState>>, job: Job) {
+    Shared.with_mutex(store, |mut s: SharedState| {
+        if find_active_index(s, job.id) is .Some(i) { s.active[i] = job.clone() }
+    })
+}
+
+pub fn remove_active(store: Shared<Mutex<SharedState>>, id: str) {
+    Shared.with_mutex(store, |mut s: SharedState| {
+        if find_active_index(s, id) is .Some(i) { let _ = s.active.remove(i) ?? Job {} }
+    })
+}
+
+pub fn state_settings(store: Shared<Mutex<SharedState>>) -> Settings {
+    Shared.with_mutex(store, |mut s: SharedState| -> Settings { s.settings.clone() })
+}
+
+// Schedules a chained event after a finished attempt, if the target exists and is enabled.
+pub fn enqueue_chain(store: Shared<Mutex<SharedState>>, target: str, parent: Job) -> Result<(), ApiErr> needs { std.sys.Fs, sql.Db, std.sys.Clock } {
+    if target.trim().len() == 0 { return .Ok(()) }
+    let now_f = now_secs_f()
+    let now_s = now_f.to_i64()
+    let pushed = Shared.with_mutex(store, |mut s: SharedState| -> Result<Option<Job>, ApiErr> {
+        let ei = match state_find_event(s, target.clone()) {
+            .Some(i) => i,
+            .None => return .Ok(.None),
+        }
+        let e = s.events[ei].clone()
+        if !e.enabled { return .Ok(.None) }
+        let ci = match state_find_category(s, e.category) { .Some(i) => i, .None => return .Ok(.None) }
+        let pi = match state_find_plugin(s, e.plugin) { .Some(i) => i, .None => return .Ok(.None) }
+        let c = s.categories[ci].clone()
+        let p = s.plugins[pi].clone()
+        let job = make_job(mut s, e.clone(), c.clone(), p.clone(), "Scheduler".clone(), now_s, jnull(), now_f)
+        s.pending.push(job.clone())
+        .Ok(.Some(job))
+    })?
+    if pushed is .Some(j) {
+        let _ = activity_add(store, "job", "Queued chained job ${j.id} for event: ${j.event_title} (from ${parent.id})", jnull())
+    }
+    .Ok(())
+}
+
+// Completes one attempt: schedules a retry when eligible, otherwise records history, sends
+// webhooks/email and runs chain reactions.
+pub fn finalize_attempt(store: Shared<Mutex<SharedState>>, job_in: Job, aborted: bool, timed_out: bool, now_f: f64) -> Result<(), ApiErr> needs { std.sys.Fs, sql.Db, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let job = job_in.clone()
+    job.aborted = aborted
+    job.timed_out = timed_out
+    if !aborted && !timed_out && job.code != 0 && job.retries_left > 0 {
+        // Retry: same job id, pending again after retry_delay; previous log is kept and appended.
+        job.retries_left -= 1
+        job.status = "pending".clone()
+        job.complete = false
+        job.next_attempt_at = now_f + job.retry_delay.to_f64()
+        job.time_end = 0.0
+        job.code = 0i64
+        job.description = "".clone()
+        job.progress = 0.0
+        Shared.with_mutex(store, |mut s: SharedState| {
+            if find_active_index(s, job.id) is .Some(i) { let _ = s.active.remove(i) ?? Job {} }
+            if find_pending_index(s, job.id) is .Some(i) { s.pending[i] = job.clone() } else { s.pending.push(job.clone()) }
+        })
+        let _ = activity_add(store, "job", "Retrying job ${job.id} for event: ${job.event_title} (${job.retries_left} retries left)", jnull())
+        return .Ok(())
+    }
+    job.complete = true
+    job.time_end = now_f
+    job.elapsed = if job.time_start > 0.0 && now_f > job.time_start { now_f - job.time_start } else { 0.0 }
+    job.log_file_size = file_size(job.log_file.clone())
+    if aborted || timed_out {
+        job.status = "aborted".clone()
+        if job.code == 0 { job.code = 999i64 }
+        if job.description.len() == 0 {
+            job.description = if timed_out { "Job exceeded timeout".clone() } else { "Job aborted".clone() }
+        }
+    } else if job.code == 0 {
+        job.status = "complete".clone()
+        job.progress = 1.0
+        if job.description.len() == 0 { job.description = "Success!".clone() }
+    } else {
+        job.status = "failed".clone()
+        if job.description.len() == 0 { job.description = "Plugin exited with code ${job.code}".clone() }
+    }
+    let settings = state_settings(store)
+    Shared.with_mutex(store, |mut s: SharedState| -> Result<(), ApiErr> {
+        if find_active_index(s, job.id) is .Some(i) { let _ = s.active.remove(i) ?? Job {} }
+        s.history.push(job.clone())
+        db_put("history", job.id.clone(), std.json.encode(job.clone()))?
+        state_trim_history(mut s)
+        let a = seed_activity(s, "job", "Job ${job.status} (code ${job.code}): ${job.event_title} [${job.id}]")
+        s.activity.push(a.clone())
+        let cap = s.settings.list_row_max
+        if cap > 0 && s.activity.len() > cap {
+            let drop = s.activity.len() - cap
+            s.activity = s.activity.slice(drop, s.activity.len())
+        }
+        db_put("activity", a.id, std.json.encode(a))?
+        .Ok(())
+    })?
+    // Webhook: per-job URL, or the universal webhook setting.
+    let hook = if job.web_hook.len() > 0 { job.web_hook.clone() } else { settings.universal_web_hook.clone() }
+    if hook.len() > 0 { send_webhook(hook, job.clone(), "job_complete".clone(), settings.base_app_url.clone()) }
+    let rcpts = if job.code == 0 { job.notify_success.clone() } else { job.notify_fail.clone() }
+    if rcpts.len() > 0 && settings.smtp_hostname.len() > 0 { send_email(settings.clone(), job.clone(), rcpts) }
+    let target = if job.code == 0 { job.chain.clone() } else { job.chain_error.clone() }
+    if !job.chain_disabled && target.len() > 0 { let _ = enqueue_chain(store, target, job.clone()) }
+    .Ok(())
+}
+
+// A job that could not be launched (missing plugin, disabled plugin/category, concurrency
+// limit without queue/catch-up, spawn failure) is recorded as a failed 999 completion.
+pub fn fail_launch(store: Shared<Mutex<SharedState>>, job_in: Job, reason: str, now_f: f64) -> Result<(), ApiErr> needs { std.sys.Fs, sql.Db, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let job = job_in.clone()
+    job.code = 999i64
+    job.description = reason.clone()
+    job.complete = true
+    job.status = "failed".clone()
+    job.time_end = now_f
+    job.elapsed = 0.0
+    job.attempts = job_in.attempts
+    let settings = state_settings(store)
+    Shared.with_mutex(store, |mut s: SharedState| -> Result<(), ApiErr> {
+        if find_active_index(s, job.id) is .Some(i) { let _ = s.active.remove(i) ?? Job {} }
+        s.history.push(job.clone())
+        db_put("history", job.id.clone(), std.json.encode(job.clone()))?
+        state_trim_history(mut s)
+        let a = seed_activity(s, "job", "Failed to launch job ${job.id}: $reason")
+        s.activity.push(a.clone())
+        db_put("activity", a.id, std.json.encode(a))?
+        .Ok(())
+    })?
+    let hook = if job.web_hook.len() > 0 { job.web_hook.clone() } else { settings.universal_web_hook.clone() }
+    if hook.len() > 0 { send_webhook(hook, job.clone(), "job_launch_failure".clone(), settings.base_app_url.clone()) }
+    let target = job.chain_error.clone()
+    if !job.chain_disabled && target.len() > 0 { let _ = enqueue_chain(store, target, job.clone()) }
+    .Ok(())
+}
+
+// ---- status and dispatch ----
+
+pub fn action_status(store: Shared<Mutex<SharedState>>) -> std.json.Value needs { std.sys.Clock, std.sys.Process } {
+    let (hostname, started_ms, last_tick_ms, active_n) = Shared.with_mutex(store, |mut s: SharedState| -> (str, u64, u64, u64) {
+        (s.hostname.clone(), s.started_ms, s.last_tick_ms, s.active.len())
+    })
+    let now_ms_v = now_ms()
+    let now_s = now_ms_v / 1000
+    let uptime = if now_ms_v > started_ms { (now_ms_v - started_ms) / 1000 } else { 0 }
+    let tick_age = if now_ms_v > last_tick_ms { (now_ms_v - last_tick_ms) / 1000 } else { 0 }
+    let o = std.json.object()
+    o.push("version", jstrv("0.1.0"))
+    o.push("hostname", jstrv(hostname))
+    o.push("ip", jstrv("127.0.0.1"))
+    o.push("pid", ju64v(std.sys.Process.pid().to_u64()))
+    o.push("time", ju64v(now_s))
+    o.push("uptime", ju64v(uptime))
+    o.push("tick_age", ju64v(tick_age))
+    o.push("active_jobs", ju64v(active_n))
+    let cpu = std.json.object(); cpu.push("current", jf64v(0.0))
+    let mem = std.json.object(); mem.push("current", jf64v(0.0))
+    o.push("cpu", cpu.finish())
+    o.push("mem", mem.finish())
+    ok_json(o.finish())
+}
+
+pub fn dispatch_action(action: str, input: std.json.Value, caller: ApiKey, store: Shared<Mutex<SharedState>>) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+    if action == "status" { return .Ok(action_status(store)) }
+    if action == "get_schedule" { return action_get_schedule(store, input, caller) }
+    if action == "get_event" { return action_get_event(store, input, caller) }
+    if action == "create_event" { return action_create_event(store, input, caller) }
+    if action == "update_event" { return action_update_event(store, input, caller) }
+    if action == "delete_event" { return action_delete_event(store, input, caller) }
+    if action == "get_history" { return action_get_history(store, input, caller) }
+    if action == "get_event_history" { return action_get_event_history(store, input, caller) }
+    if action == "run_event" { return action_run_event(store, input, caller) }
+    if action == "get_job_status" { return action_get_job_status(store, input, caller) }
+    if action == "get_active_jobs" { return action_get_active_jobs(store, input, caller) }
+    if action == "update_job" { return action_update_job(store, input, caller) }
+    if action == "update_jobs" { return action_update_jobs(store, input, caller) }
+    if action == "abort_job" { return action_abort_job(store, input, caller) }
+    if action == "get_master_state" { return action_get_master_state(store, input, caller) }
+    if action == "update_master_state" { return action_update_master_state(store, input, caller) }
+    if action == "get_categories" { return action_get_categories(store, input, caller) }
+    if action == "create_category" { return action_create_category(store, input, caller) }
+    if action == "update_category" { return action_update_category(store, input, caller) }
+    if action == "delete_category" { return action_delete_category(store, input, caller) }
+    if action == "get_plugins" { return action_get_plugins(store, input, caller) }
+    if action == "create_plugin" { return action_create_plugin(store, input, caller) }
+    if action == "update_plugin" { return action_update_plugin(store, input, caller) }
+    if action == "delete_plugin" { return action_delete_plugin(store, input, caller) }
+    if action == "get_api_keys" { return action_get_api_keys(store, input, caller) }
+    if action == "create_api_key" { return action_create_api_key(store, input, caller) }
+    if action == "update_api_key" { return action_update_api_key(store, input, caller) }
+    if action == "delete_api_key" { return action_delete_api_key(store, input, caller) }
+    if action == "get_activity" { return action_get_activity(store, input, caller) }
+    if action == "get_queues" { return action_get_queues(store, input, caller) }
+    if action == "flush_queue" { return action_flush_queue(store, input, caller) }
+    if action == "get_job_log" { return action_get_job_log(store, input, caller) }
+    if action == "get_event_stats" { return action_get_event_stats(store, input, caller) }
+    if action == "get_dashboard" { return action_get_dashboard(store, input, caller) }
+    if action == "get_settings" { return action_get_settings(store, input, caller) }
+    if action == "update_settings" { return action_update_settings(store, input, caller) }
+    .Err(api_err("no_such_action", "Unknown API action: $action"))
+}

@@ -1,0 +1,205 @@
+namespace skcheduler.daemon
+
+// Small helpers over std.json.Value. Values are dynamic at the API boundary; the daemon
+// validates and normalizes them before they are stored or acted on.
+
+pub fn jstrv(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+pub fn ju64v(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+
+pub fn ji64v(n: i64) -> std.json.Value { std.json.Value.from_i64(n) }
+
+pub fn jf64v(n: f64) -> std.json.Value { std.json.Value.from_f64(n) }
+
+pub fn jboolv(b: bool) -> std.json.Value { .Bool { value: b } }
+
+pub fn jnull() -> std.json.Value { .Null }
+
+pub fn j_str(v: std.json.Value, key: str, fallback: str) -> str {
+    if v.get_view(key) is .Some(found) {
+        if found.as_str() is .Some(s) { return s.clone() }
+    }
+    fallback.clone()
+}
+
+pub fn j_u64(v: std.json.Value, key: str, fallback: u64) -> u64 {
+    if v.get_view(key) is .Some(found) {
+        if found.as_u64() is .Some(n) { return n }
+        if found.as_i64() is .Some(n) { if n >= 0 { return n.to_u64() } }
+        if found.as_f64() is .Some(n) { if n >= 0.0 { return n.to_u64() } }
+    }
+    fallback
+}
+
+pub fn j_i64(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    if v.get_view(key) is .Some(found) {
+        if found.as_i64() is .Some(n) { return n }
+        if found.as_u64() is .Some(n) { return n.to_i64() }
+        if found.as_f64() is .Some(n) { return n.to_i64() }
+    }
+    fallback
+}
+
+pub fn j_f64(v: std.json.Value, key: str, fallback: f64) -> f64 {
+    if v.get_view(key) is .Some(found) {
+        if found.as_f64() is .Some(n) { return n }
+        if found.as_i64() is .Some(n) { return n.to_f64() }
+        if found.as_u64() is .Some(n) { return n.to_f64() }
+    }
+    fallback
+}
+
+pub fn j_bool(v: std.json.Value, key: str, fallback: bool) -> bool {
+    if v.get_view(key) is .Some(found) {
+        if found.as_bool() is .Some(b) { return b }
+        if found.as_u64() is .Some(n) { return n != 0 }
+        if found.as_i64() is .Some(n) { return n != 0 }
+        if found.as_str() is .Some(s) {
+            if s.eq_ignore_ascii_case("true") || s == "1" || s.eq_ignore_ascii_case("yes") { return true }
+            if s.eq_ignore_ascii_case("false") || s == "0" || s.eq_ignore_ascii_case("no") { return false }
+        }
+    }
+    fallback
+}
+
+pub fn j_has(v: std.json.Value, key: str) -> bool { v.get_view(key).is_some() }
+
+pub fn j_is_object(v: std.json.Value) -> bool { v.is_object() }
+
+pub fn j_is_array(v: std.json.Value) -> bool { v.is_array() }
+
+pub fn j_num(v: std.json.Value) -> u64 { v.as_u64() ?? 0 }
+
+pub fn j_parse_u64(text: str, fallback: u64) -> u64 {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return fallback.clone() }
+    std.num.parse_u64(trimmed) ?? fallback
+}
+
+pub fn j_parse_i64(text: str, fallback: i64) -> i64 {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return fallback.clone() }
+    std.num.parse_i64(trimmed) ?? fallback
+}
+
+pub fn j_parse_f64(text: str, fallback: f64) -> f64 {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return fallback.clone() }
+    std.num.parse_f64(trimmed) ?? fallback
+}
+
+pub fn j_parse_bool(text: str, fallback: bool) -> bool {
+    let t = text.trim()
+    if t.eq_ignore_ascii_case("true") || t == "1" || t.eq_ignore_ascii_case("yes") || t.eq_ignore_ascii_case("on") { return true }
+    if t.eq_ignore_ascii_case("false") || t == "0" || t.eq_ignore_ascii_case("no") || t.eq_ignore_ascii_case("off") || t.is_empty() { return false }
+    fallback
+}
+
+// Normalizes an input that may be a JSON boolean, 0/1 number, or "true"/"1" string.
+pub fn j_flag(v: std.json.Value, key: str, fallback: bool) -> bool { j_bool(v, key, fallback) }
+
+// Returns an array's string elements joined with sep. Non-string elements use their JSON encoding.
+pub fn j_join(v: std.json.Value, sep: str) -> str {
+    let out: str = ""
+    let n = v.len()
+    for i in 0..n {
+        if i > 0 { out.push(sep) }
+        if v.at_view(i) is .Some(item) {
+            if item.as_str() is .Some(s) { out.push(s) } else { out.push(item.encode()) }
+        }
+    }
+    out
+}
+
+// Appends s to out as a JSON-quoted string.
+pub fn json_push_str(mut out: str, s: str) {
+    out.push(jstrv(s).encode())
+}
+
+test "value helpers read mixed flag shapes" {
+    let v = std.json.Value.parse("{\"s\":\"hi\",\"n\":3,\"b\":true,\"one\":1,\"zero\":0,\"neg\":-2}") ?? std.json.Value.Null
+    assert j_str(v, "s", "x") == "hi"
+    assert j_u64(v, "n", 0) == 3
+    assert j_bool(v, "b", false) == true
+    assert j_bool(v, "one", false) == true
+    assert j_bool(v, "zero", true) == false
+    assert j_i64(v, "neg", 0) == -2
+    assert j_u64(v, "missing", 9) == 9
+    assert j_flag(v, "zero", true) == false
+}
+
+test "json_push_str escapes" {
+    let s: str = ""
+    json_push_str(mut s, "a\"b\nc\\d")
+    assert s == "\"a\\\"b\\nc\\\\d\""
+}
+
+// Merges two JSON objects shallowly; keys in `over` replace keys in `base`, other base keys stay.
+// Non-object inputs are treated as empty objects.
+pub fn j_merge(base: std.json.Value, over: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    if base is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if over.get_view(keys[i].clone()) is .None {
+                o.push(keys[i].clone(), values[i].clone())
+            }
+        }
+    }
+    if over is .Object { keys, values } {
+        for i in 0..keys.len() {
+            o.push(keys[i].clone(), values[i].clone())
+        }
+    }
+    o.finish()
+}
+
+// Returns a copy of object v with key set to value. Non-object v becomes a one-key object.
+pub fn j_with(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key { o.push(keys[i].clone(), values[i].clone()) }
+        }
+    }
+    o.push(key.clone(), value)
+    o.finish()
+}
+
+// Returns object keys in insertion order (empty when v is not an object).
+pub fn j_keys(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } {
+        for i in 0..keys.len() { out.push(keys[i].clone()) }
+    }
+    out
+}
+
+pub fn j_array(items: Vec<std.json.Value>) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for item in items { b.push(item.clone()) }
+    .List { items: b }
+}
+
+test "merge and with rebuild objects" {
+    let a = std.json.Value.parse("{\"a\":1,\"b\":2}") ?? .Null
+    let b = std.json.Value.parse("{\"b\":3,\"c\":4}") ?? .Null
+    assert j_merge(a, b).encode() == "{\"a\":1,\"b\":3,\"c\":4}"
+    assert j_with(a, "b", ju64v(9)).encode() == "{\"a\":1,\"b\":9}"
+    assert j_with(a, "z", jstrv("q")).encode() == "{\"a\":1,\"b\":2,\"z\":\"q\"}"
+    assert j_keys(b).len() == 2
+}
+
+// Returns the value at key as an owned Value, or fallback when absent.
+pub fn j_owned(v: std.json.Value, key: str, fallback: std.json.Value) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(x) => x.to_owned(),
+        .None => fallback,
+    }
+}
+
+test "j_owned clones nested values" {
+    let v = std.json.Value.parse("{\"a\":{\"b\":1}}") ?? .Null
+    let got = j_owned(v, "a", .Null)
+    assert got.encode() == "{\"b\":1}"
+    assert j_owned(v, "missing", jstrv("x")).encode() == "\"x\""
+}

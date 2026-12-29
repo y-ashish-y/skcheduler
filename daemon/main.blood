@@ -1,3 +1,253 @@
 namespace skcheduler.daemon
 
-pub fn main() -> u8 { 0 }
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run_cli()
+    }
+}
+
+pub fn arg_value(args: Vec<str>, flag: str) -> str {
+    let i: u64 = 0
+    while i + 1u64 < args.len() {
+        if args[i] == flag { return args[i + 1u64].clone() }
+        i += 1u64
+    }
+    ""
+}
+
+pub fn default_data_dir() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if xdg.len() > 0 { return "${xdg}/skcheduler" }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "${home}/.local/share/skcheduler"
+}
+
+pub fn usage_text() -> str {
+    "skcheduler daemon 0.1.0\n\nusage:\n  skchedulerd [serve] [--data-dir DIR] [--port PORT] [--admin-key KEY]\n  skchedulerd key create [--data-dir DIR] [--title TITLE]\n  skchedulerd version\n\nAll defaults are loopback-only (127.0.0.1:3012).\n"
+}
+
+pub fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
+    let args = std.os.args()
+    let first = if args.len() > 0u64 { args[0].clone() } else { "serve".clone() }
+    let mode = if first.starts_with("--") { "serve".clone() } else { first.clone() }
+    if mode == "version" || mode == "--version" {
+        let _ = try { std.sys.Stdio.write_out("skcheduler 0.1.0\n")? } catch { _ => () }
+        return 0
+    }
+    if mode == "help" || mode == "--help" || mode == "-h" {
+        let _ = try { std.sys.Stdio.write_out(usage_text())? } catch { _ => () }
+        return 0
+    }
+    let dd = arg_value(args.clone(), "--data-dir")
+    let data_dir = if dd.len() > 0 { dd.clone() } else { default_data_dir() }
+    if mode == "key" {
+        let sub = if args.len() > 1u64 { args[1].clone() } else { "" }
+        if sub != "create" {
+            std.sys.Stdio.eprintln("usage: skchedulerd key create [--data-dir DIR] [--title TITLE]")
+            return 1
+        }
+        let title = arg_value(args.clone(), "--title")
+        return key_create_mode(data_dir, if title.len() > 0 { title } else { "Admin API key".clone() })
+    }
+    if mode == "export" || mode == "import" {
+        std.sys.Stdio.eprintln("Data export/import is available through the local API settings and the desktop UI in this build.")
+        return 0
+    }
+    if mode != "serve" {
+        std.sys.Stdio.eprintln("Unknown command: $mode\n${usage_text()}")
+        return 1
+    }
+    let port_flag = arg_value(args.clone(), "--port")
+    let port_u64 = if port_flag.len() > 0 { j_parse_u64(port_flag, 3012) } else { 3012 }
+    if port_u64 == 0 || port_u64 > 65535 { 
+        std.sys.Stdio.eprintln("Invalid --port: $port_flag")
+        return 1
+    }
+    let admin_key = arg_value(args.clone(), "--admin-key")
+    ensure_dir(data_dir.clone())
+    ensure_dir("${data_dir}/logs/jobs")
+    ensure_dir("${data_dir}/jobs")
+    ensure_dir("${data_dir}/helpers")
+    let _ = ensure_http_helper(data_dir.clone())
+    let now_sec = now_secs()
+    let store: Shared<Mutex<SharedState>> = Shared.new_mutex<SharedState>(SharedState {
+        started_ms: now_ms(),
+        hostname: hostname_read(),
+        data_dir: data_dir.clone(),
+        logs_dir: "${data_dir}/logs/jobs".clone(),
+        jobs_dir: "${data_dir}/jobs".clone(),
+        port: port_u64,
+        last_minute: floor_minute(now_sec),
+        last_tick_ms: now_ms(),
+    })
+    defer Shared.release_mutex(move store)
+    let code: u8 = 1
+    let ok: bool = try { code = serve_with_store(store, data_dir.clone(), port_u64.to_u16(), admin_key)?; true } catch { _ => false }
+    if ok { code } else { std.sys.Stdio.eprintln("skchedulerd: failed to open the database"); 1 }
+}
+
+pub fn key_create_mode(data_dir: str, title: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    ensure_dir(data_dir.clone())
+    let db_path = "${data_dir}/skcheduler.db"
+    let ui_key_path = "${data_dir}/ui.key"
+    let old_key = try { std.sys.Fs.read_text(ui_key_path.clone())?.trim().clone() } catch { _ => "" }
+    let key = if old_key.len() > 0 { old_key.clone() } else { random_id_hex(now_ns().to_u64() ^ 0x5bd1e995u64, 32) }
+    let done: bool = try {
+        provide { sql.sqlite.Open(db_path, .{ trusted: true }) } {
+            store_init()?
+            let now = now_secs().to_u64()
+            let rec = ApiKey {
+                key: key.clone(), id: key.clone(), title: title.clone(), description: "Created from the command line".clone(),
+                enabled: true, privileges: admin_privileges(), created: now, username: "admin".clone(),
+            }
+            store_put("api_key", rec.id.clone(), std.json.encode(rec.clone()))?
+            std.sys.Fs.write(ui_key_path.clone(), std.bytes.of_str("${key}\n"))?
+            std.sys.Stdio.write_out("${key}\n")?
+        }
+        true
+    } catch {
+        _ => false,
+    }
+    if done { 0 } else { 
+        std.sys.Stdio.eprintln("Failed to create API key in $data_dir")
+        1
+    }
+}
+
+pub fn load_or_seed_api_keys(data_dir: str, admin_key: str) -> Result<Vec<ApiKey>, str> needs { sql.Db, std.sys.Fs, std.sys.Clock } {
+    let keys = try { load_api_keys()? } catch { _ => return .Err("Failed to load API keys".clone()) }
+    let ui_key_path = "${data_dir}/ui.key"
+    let file_key = try { std.sys.Fs.read_text(ui_key_path.clone())?.trim().clone() } catch { _ => "" }
+    let candidate = if admin_key.len() > 0 { admin_key.clone() } else if file_key.len() > 0 { file_key.clone() } else { random_id_hex(now_ns().to_u64() ^ 0x27d4eb2du64, 32) }
+    let mut_found: bool = false
+    for i in 0..keys.len() {
+        if keys[i].key == candidate {
+            mut_found = true
+            if !keys[i].enabled || !keys[i].privileges.admin {
+                let k = keys[i].clone()
+                k.enabled = true
+                k.privileges = admin_privileges()
+                keys[i] = k.clone()
+                let _ = try { store_put("api_key", k.id.clone(), std.json.encode(k.clone()))?; true } catch { _ => false }
+            }
+        }
+    }
+    if !mut_found {
+        let rec = ApiKey {
+            key: candidate.clone(), id: candidate.clone(),
+            title: if admin_key.len() > 0 { "Admin API key".clone() } else { "Desktop UI".clone() },
+            description: "Local administrator key".clone(),
+            enabled: true, privileges: admin_privileges(), created: now_secs().to_u64(), username: "admin".clone(),
+        }
+        keys.push(rec.clone())
+        let _ = try { store_put("api_key", rec.id.clone(), std.json.encode(rec.clone()))?; true } catch { _ => false }
+    }
+    let _ = try { std.sys.Fs.write(ui_key_path.clone(), std.bytes.of_str("${candidate}\n"))?; true } catch { _ => false }
+    .Ok(keys)
+}
+
+pub fn has_category(cats: Vec<Category>, id: str) -> bool {
+    for c in cats { if c.id == id { return true } }
+    false
+}
+
+pub fn has_plugin(plugs: Vec<Plugin>, id: str) -> bool {
+    for p in plugs { if p.id == id { return true } }
+    false
+}
+
+pub fn initialize_backend(store: Shared<Mutex<SharedState>>, data_dir: str, admin_key: str) -> Result<(), str> needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let init_ok: bool = try { store_init()?; true } catch { _ => false }
+    if !init_ok { return .Err("Failed to initialize SQLite database".clone()) }
+    let events = try { load_events()? } catch { _ => return .Err("Failed to load events".clone()) }
+    let cats0 = try { load_categories()? } catch { _ => return .Err("Failed to load categories".clone()) }
+    let plugs0 = try { load_plugins()? } catch { _ => return .Err("Failed to load plugins".clone()) }
+    let keys = load_or_seed_api_keys(data_dir.clone(), admin_key)?
+    let history = try { load_history()? } catch { _ => return .Err("Failed to load job history".clone()) }
+    let activity = try { load_activity()? } catch { _ => return .Err("Failed to load activity".clone()) }
+    let cursors0 = try { load_cursors()? } catch { _ => return .Err("Failed to load cursors".clone()) }
+    let settings = try { load_settings()? } catch { _ => return .Err("Failed to load settings".clone()) }
+    let enabled_meta = try { meta_get("scheduler_enabled")? } catch { _ => Option.Some("1".clone()) }
+    let scheduler_enabled = match enabled_meta { .Some(v) => v != "0", .None => true }
+    let _ = try { store_put("settings", "settings", std.json.encode(settings.clone()))?; true } catch { _ => false }
+
+    // Always keep the General category and built-in plugins available.
+    let cats = cats0.clone()
+    for seed in seed_categories() {
+        if !has_category(cats.clone(), seed.id.clone()) {
+            cats.push(seed.clone())
+            let _ = try { store_put("category", seed.id.clone(), std.json.encode(seed.clone()))?; true } catch { _ => false }
+        }
+    }
+    let plugs = plugs0.clone()
+    for seed in seed_plugins() {
+        if !has_plugin(plugs.clone(), seed.id.clone()) {
+            plugs.push(seed.clone())
+            let _ = try { store_put("plugin", seed.id.clone(), std.json.encode(seed.clone()))?; true } catch { _ => false }
+        }
+    }
+    let now = now_secs()
+    let cursors = cursors0.clone()
+    for i in 0..events.len() {
+        let eid = events[i].id.clone()
+        let mut_have: bool = false
+        for c in cursors { if c.event_id == eid { mut_have = true } }
+        if !mut_have {
+            cursors.push(Cursor { event_id: eid.clone(), cursor: floor_minute(events[i].modified.to_i64()) })
+            let cur = Cursor { event_id: eid.clone(), cursor: floor_minute(events[i].modified.to_i64()) }
+            let _ = try { store_put("cursor", eid.clone(), std.json.encode(cur))?; true } catch { _ => false }
+        }
+    }
+    let now_ms_v = now_ms()
+    Shared.with_mutex(store, |mut s: SharedState| {
+        s.events = events.clone()
+        s.categories = cats.clone()
+        s.plugins = plugs.clone()
+        s.api_keys = keys.clone()
+        s.history = history.clone()
+        s.activity = activity.clone()
+        s.cursors = cursors.clone()
+        s.settings = settings.clone()
+        s.scheduler_enabled = scheduler_enabled
+        s.last_tick_ms = now_ms_v
+        s.last_minute = floor_minute(now)
+    })
+    .Ok(())
+}
+
+pub fn serve_with_store(store: Shared<Mutex<SharedState>>, data_dir: str, port: u16, admin_key: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { sql.Error } {
+    ensure_http_helper(data_dir.clone())
+    let db_path = "${data_dir}/skcheduler.db"
+    let served: bool = false
+    let init_msg: str = ""
+    provide { sql.sqlite.Open(db_path, .{ trusted: true }) } {
+        match initialize_backend(store, data_dir.clone(), admin_key) {
+            .Ok(()) => {
+                std.sys.Stdio.eprintln("skchedulerd listening on http://127.0.0.1:${port} (data: ${data_dir})")
+                provide { Api(store) } {
+                    // Tick-owned linear handles. Never stored in the shared mutex state.
+                    let running: Vec<Active> = Vec.new_linear<Active>()
+                    let ok: bool = try {
+                        let _ = http.serve_with(port, http.ServeOptions { tick_ms: .Some(100u64) }, |_now_ms: u64| -> http.TickAction {
+                            let _ = tick_step(store, mut running)
+                            .Continue
+                        })?
+                        true
+                    } catch {
+                        _ => false,
+                    }
+                    running.drain_with(|move a: Active| {
+                        let Active { id: _, job: _, child, outbuf: _, errbuf: _, plugin_complete: _ } = move a
+                        std.sys.IoChild.abort(move child)
+                    })
+                    served = ok
+                }
+            },
+            .Err(msg) => { init_msg = msg.clone() }
+        }
+    }
+    if served { return 0 }
+    let why = if init_msg.len() > 0 { init_msg.clone() } else { "Server stopped or could not bind".clone() }
+    std.sys.Stdio.eprintln("skchedulerd: $why")
+    1
+}

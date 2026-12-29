@@ -1,0 +1,380 @@
+namespace skcheduler.daemon
+
+// Shared in-memory state. One Shared<Mutex<SharedState>> is created in main, passed to the API
+// layer, and used by the server tick callback. Job processes live outside this state (see
+// runner.blood): the daemon launches a detached `skchedulerd runner` helper for each attempt and
+// polls its small JSON state/done files, so no linear process handles are stored here.
+
+@derive(std.Json)
+pub struct Cursor {
+    pub event_id: str = ""
+    pub cursor: i64 = 0
+}
+
+pub struct SharedState {
+    pub events: Vec<Event> = []
+    pub categories: Vec<Category> = []
+    pub plugins: Vec<Plugin> = []
+    pub api_keys: Vec<ApiKey> = []
+    pub history: Vec<Job> = []
+    pub queue: Vec<Job> = []
+    pub pending: Vec<Job> = []
+    pub active: Vec<Job> = []
+    pub activity: Vec<Activity> = []
+    pub cursors: Vec<Cursor> = []
+    pub settings: Settings = Settings {}
+    pub scheduler_enabled: bool = true
+    pub started_ms: u64 = 0
+    pub last_tick_ms: u64 = 0
+    pub seq: u64 = 1
+    pub hostname: str = "localhost"
+    pub data_dir: str = ""
+    pub logs_dir: str = ""
+    pub jobs_dir: str = ""
+    pub port: u64 = 3012
+    pub last_minute: i64 = 0
+}
+
+pub fn floor_minute(unix_secs: i64) -> i64 {
+    let r = unix_secs % 60
+    if r < 0 { unix_secs - 60 - r } else { unix_secs - r }
+}
+
+pub fn seed_activity(s: SharedState, typ: str, description: str) -> Activity {
+    Activity {
+        id: random_id_hex(s.seq ^ 0x9e3779b97f4a7c15u64, 10),
+        time: s.last_tick_ms / 1000,
+        r#type: typ.clone(),
+        description: description.clone(),
+        username: "admin".clone(),
+        ip: "127.0.0.1".clone(),
+        details: .Null,
+    }
+}
+
+// Deterministic hex id from a seed; the caller makes the seed unique with the state sequence.
+pub fn random_id_hex(seed: u64, len: u64) -> str {
+    skcheduler.core.random_id(seed, len)
+}
+
+@overflow(wrap)
+priv fn mix_seed(tick_ms: u64, seq: u64) -> u64 {
+    (tick_ms * 1_000_003u64) + (seq * 0x9e3779b97f4a7c15u64) ^ (seq << 17)
+}
+
+pub fn next_seed(mut s: SharedState) -> u64 {
+    s.seq += 1
+    // Mix the sequence with the wall clock (nanoseconds since start) so ids differ across runs.
+    mix_seed(s.last_tick_ms, s.seq)
+}
+
+pub fn unique_hex_id(mut s: SharedState, len: u64, taken: Vec<str>) -> str {
+    let attempt: u64 = 0
+    while attempt < 1000 {
+        let cand = random_id_hex(next_seed(mut s) ^ attempt, len)
+        if !taken.contains(cand.clone()) { return cand }
+        attempt += 1
+    }
+    random_id_hex(next_seed(mut s), len)
+}
+
+pub fn event_ids(s: SharedState) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in s.events { out.push(e.id.clone()) }
+    out
+}
+
+pub fn state_find_event(s: SharedState, key: str) -> Option<u64> {
+    if key.is_empty() { return .None }
+    for i in 0..s.events.len() {
+        if s.events[i].id == key || s.events[i].title == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn state_event_index(s: SharedState, id: str) -> Option<u64> {
+    for i in 0..s.events.len() {
+        if s.events[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn state_find_category(s: SharedState, id: str) -> Option<u64> {
+    for i in 0..s.categories.len() {
+        if s.categories[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn state_find_plugin(s: SharedState, id: str) -> Option<u64> {
+    for i in 0..s.plugins.len() {
+        if s.plugins[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn state_find_api_key(s: SharedState, key: str) -> Option<u64> {
+    for i in 0..s.api_keys.len() {
+        if s.api_keys[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn state_find_cursor(s: SharedState, event_id: str) -> Option<u64> {
+    for i in 0..s.cursors.len() {
+        if s.cursors[i].event_id == event_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn state_get_cursor(s: SharedState, event_id: str) -> Option<i64> {
+    match state_find_cursor(s, event_id) {
+        .Some(i) => .Some(s.cursors[i].cursor),
+        .None => .None,
+    }
+}
+
+pub fn state_set_cursor(mut s: SharedState, event_id: str, cursor_ts: i64) {
+    match state_find_cursor(s, event_id) {
+        .Some(i) => { s.cursors[i].cursor = cursor_ts }
+        .None => { s.cursors.push(Cursor { event_id: event_id.clone(), cursor: cursor_ts }) }
+    }
+}
+
+pub fn state_add_activity(mut s: SharedState, typ: str, description: str, details: std.json.Value) {
+    let a = seed_activity(s, typ, description)
+    a.details = details.clone()
+    s.activity.push(a)
+    let cap = s.settings.list_row_max
+    if cap > 0 && s.activity.len() > cap {
+        let drop = s.activity.len() - cap
+        s.activity = s.activity.slice(drop, s.activity.len())
+    }
+}
+
+pub fn state_trim_history(mut s: SharedState) {
+    let cap = s.settings.list_row_max
+    if cap > 0 && s.history.len() > cap {
+        let drop = s.history.len() - cap
+        s.history = s.history.slice(drop, s.history.len())
+    }
+}
+
+// ---- seeds and lookups ----
+
+pub fn seed_categories() -> Vec<Category> {
+    [Category { id: "general".clone(), title: "General".clone(), description: "General events".clone() }]
+}
+
+pub fn seed_plugins() -> Vec<Plugin> {
+    let http_params: Vec<PluginParam> = [
+        PluginParam { id: "method".clone(), label: "Method".clone(), r#type: "menu".clone(), value: jstrv("GET"), menu: "GET,HEAD,POST,PUT,PATCH,DELETE".clone() },
+        PluginParam { id: "url".clone(), label: "URL".clone(), r#type: "text".clone(), value: jstrv("") },
+        PluginParam { id: "headers".clone(), label: "Headers".clone(), r#type: "textarea".clone(), value: jstrv("") },
+        PluginParam { id: "data".clone(), label: "POST Data".clone(), r#type: "textarea".clone(), value: jstrv("") },
+        PluginParam { id: "timeout".clone(), label: "Timeout".clone(), r#type: "text".clone(), value: jstrv("30") },
+        PluginParam { id: "follow_redirects".clone(), label: "Follow Redirects".clone(), r#type: "checkbox".clone(), value: jboolv(false) },
+        PluginParam { id: "success_match".clone(), label: "Success Match".clone(), r#type: "text".clone(), value: jstrv("") },
+        PluginParam { id: "error_match".clone(), label: "Error Match".clone(), r#type: "text".clone(), value: jstrv("") },
+    ]
+    let shell_params: Vec<PluginParam> = [
+        PluginParam { id: "script".clone(), label: "Script".clone(), r#type: "textarea".clone(), value: jstrv("") },
+    ]
+    [
+        Plugin { id: "shell".clone(), title: "Shell Plugin".clone(), executable: "builtin:shell".clone(), params: shell_params, notes: "Run a shell script (or any executable with a shebang).".clone() },
+        Plugin { id: "http".clone(), title: "HTTP Request Plugin".clone(), executable: "builtin:http".clone(), params: http_params, notes: "Send an HTTP request and log the response.".clone() },
+    ]
+}
+
+pub fn load_events() -> Vec<Event> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Event> = []
+    for text in store_list("event")? {
+        let e = std.json.decode<Event>(text) ?? Event {}
+        if !e.id.is_empty() { out.push(e) }
+    }
+    out
+}
+
+pub fn load_categories() -> Vec<Category> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Category> = []
+    for text in store_list("category")? {
+        let c = std.json.decode<Category>(text) ?? Category {}
+        if !c.id.is_empty() { out.push(c) }
+    }
+    out
+}
+
+pub fn load_plugins() -> Vec<Plugin> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Plugin> = []
+    for text in store_list("plugin")? {
+        let p = std.json.decode<Plugin>(text) ?? Plugin {}
+        if !p.id.is_empty() { out.push(p) }
+    }
+    out
+}
+
+pub fn load_api_keys() -> Vec<ApiKey> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<ApiKey> = []
+    for text in store_list("api_key")? {
+        let k = std.json.decode<ApiKey>(text) ?? ApiKey {}
+        if !k.key.is_empty() { out.push(k) }
+    }
+    out
+}
+
+pub fn load_history() -> Vec<Job> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Job> = []
+    for text in store_list("history")? {
+        let j = std.json.decode<Job>(text) ?? Job {}
+        if !j.id.is_empty() { out.push(j) }
+    }
+    out
+}
+
+pub fn load_activity() -> Vec<Activity> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Activity> = []
+    for text in store_list("activity")? {
+        let a = std.json.decode<Activity>(text) ?? Activity {}
+        if !a.id.is_empty() { out.push(a) }
+    }
+    out
+}
+
+pub fn load_cursors() -> Vec<Cursor> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Cursor> = []
+    for text in store_list("cursor")? {
+        let c = std.json.decode<Cursor>(text) ?? Cursor {}
+        if !c.event_id.is_empty() { out.push(c) }
+    }
+    out
+}
+
+pub fn load_settings() -> Settings needs { sql.Db } fails { sql.Error } {
+    match meta_get("settings")? {
+        .Some(text) => std.json.decode<Settings>(text) ?? Settings {},
+        .None => Settings {},
+    }
+}
+
+pub fn admin_privileges() -> Privileges {
+    Privileges {
+        admin: true,
+        create_events: true,
+        edit_events: true,
+        delete_events: true,
+        run_events: true,
+        abort_events: true,
+        state_update: true,
+        job_read_only: false,
+    }
+}
+
+pub fn state_count_active(s: SharedState, event_id: str) -> u64 {
+    let n: u64 = 0
+    for j in s.active {
+        if j.event == event_id { n += 1 }
+    }
+    n
+}
+
+pub fn state_count_active_category(s: SharedState, category_id: str) -> u64 {
+    let n: u64 = 0
+    for j in s.active {
+        if j.category == category_id { n += 1 }
+    }
+    n
+}
+
+pub fn state_count_pending_for_event(s: SharedState, event_id: str) -> u64 {
+    let n: u64 = 0
+    for j in s.pending { if j.event == event_id { n += 1 } }
+    for j in s.queue { if j.event == event_id { n += 1 } }
+    n
+}
+
+pub fn state_queue_count(s: SharedState, event_id: str) -> u64 {
+    let n: u64 = 0
+    for j in s.queue { if j.event == event_id { n += 1 } }
+    n
+}
+
+// Capacity check used by admission. Category and event limits of zero are treated as 1 for
+// per-event max_children (Cronicle requires at least 1) and unlimited for category limits.
+pub fn state_can_start(s: SharedState, e: Event, c: Category, max_jobs: u64) -> bool {
+    if s.active.len() >= max_jobs && max_jobs > 0 { return false }
+    let max_children = if e.max_children == 0 { 1 } else { e.max_children }
+    if state_count_active(s, e.id) >= max_children { return false }
+    if c.max_concurrent > 0 && state_count_active_category(s, c.id) >= c.max_concurrent { return false }
+    true
+}
+
+pub fn find_queued_index(s: SharedState, job_id: str) -> Option<u64> {
+    for i in 0..s.queue.len() {
+        if s.queue[i].id == job_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn find_pending_index(s: SharedState, job_id: str) -> Option<u64> {
+    for i in 0..s.pending.len() {
+        if s.pending[i].id == job_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn find_active_index(s: SharedState, job_id: str) -> Option<u64> {
+    for i in 0..s.active.len() {
+        if s.active[i].id == job_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn find_history_index(s: SharedState, job_id: str) -> Option<u64> {
+    for i in 0..s.history.len() {
+        if s.history[i].id == job_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn find_job(s: SharedState, job_id: str) -> Option<Job> {
+    if find_active_index(s, job_id) is .Some(i) { return .Some(s.active[i].clone()) }
+    if find_queued_index(s, job_id) is .Some(i) { return .Some(s.queue[i].clone()) }
+    if find_pending_index(s, job_id) is .Some(i) { return .Some(s.pending[i].clone()) }
+    if find_history_index(s, job_id) is .Some(i) { return .Some(s.history[i].clone()) }
+    .None
+}
+
+pub fn state_next_job_seed(mut s: SharedState) -> u64 {
+    s.seq += 1
+    mix_seed(s.last_tick_ms, s.seq)
+}
+
+pub fn state_new_job_id(mut s: SharedState) -> str {
+    let attempt: u64 = 0
+    while attempt < 1000 {
+        let cand = "j${random_id_hex(state_next_job_seed(mut s) ^ attempt, 10)}"
+        if find_job(s, cand).is_none() && find_pending_index(s, cand).is_none() { return cand }
+        attempt += 1
+    }
+    "j${random_id_hex(state_next_job_seed(mut s), 10)}"
+}
+
+test "cursor helpers" {
+    let s = SharedState {}
+    state_set_cursor(mut s, "e1", 1000)
+    state_set_cursor(mut s, "e1", 1060)
+    assert state_get_cursor(s, "e1") == .Some(1060)
+    assert state_get_cursor(s, "nope") == .None
+}
+
+test "admission counts event and category limits" {
+    let e = Event { id: "e1".clone(), category: "general".clone(), max_children: 1 }
+    let c = Category { id: "general".clone(), max_concurrent: 1 }
+    let s = SharedState { active: [Job { id: "j1".clone(), event: "e1".clone(), category: "general".clone() }] }
+    assert state_can_start(s, e, c, 0) == false
+    let e2 = Event { id: "e2".clone(), category: "general".clone(), max_children: 1 }
+    assert state_can_start(s, e2, c, 0) == false
+    let c2 = Category { id: "general".clone(), max_concurrent: 2 }
+    assert state_can_start(s, e2, c2, 0) == true
+    assert state_can_start(s, e2, c2, 1) == false
+}

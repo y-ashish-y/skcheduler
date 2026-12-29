@@ -1,0 +1,149 @@
+namespace skcheduler.daemon
+
+// Loopback HTTP JSON API. All documented Cronicle paths live under /api/app/<action>/v1
+// (with or without /v1); every response is JSON and standard failures keep HTTP 200 with a
+// non-zero "code" so existing Cronicle clients handle them.
+
+pub fn url_decode(s: str) -> str {
+    let out: str = ""
+    let raw = std.bytes.of_str(s)
+    let i: u64 = 0
+    let n = raw.len()
+    while i < n {
+        let b = raw[i]
+        if b == 43u8 {
+            std.text.push_byte(mut out, 32u8)
+        } else if b == 37u8 && i + 2 < n {
+            let h1 = hex_val(raw[i + 1])
+            let h2 = hex_val(raw[i + 2])
+            if h1 >= 0 && h2 >= 0 {
+                std.text.push_byte(mut out, (h1 * 16 + h2).to_u8())
+                i += 2
+            } else {
+                std.text.push_byte(mut out, b)
+            }
+        } else {
+            std.text.push_byte(mut out, b)
+        }
+        i += 1
+    }
+    out
+}
+
+fn hex_val(b: u8) -> i64 {
+    if b >= 48u8 && b <= 57u8 { (b - 48u8).to_i64() }
+    else if b >= 97u8 && b <= 102u8 { (b - 97u8).to_i64() + 10 }
+    else if b >= 65u8 && b <= 70u8 { (b - 65u8).to_i64() + 10 }
+    else { -1 }
+}
+
+pub fn parse_query(q: str) -> std.json.Value {
+    let o = std.json.object()
+    if q.len() == 0 { return o.finish() }
+    for part in q.split("&") {
+        if part.len() == 0 { continue }
+        let pos: Option<u64> = try { Option.Some(part.find("=")?) } catch { _ => Option.None }
+        let key: str = ""
+        let val: str = ""
+        if pos is .Some(p) {
+            key = url_decode(part[0..p].trim())
+            val = url_decode(part[p + 1..].trim())
+        } else {
+            key = url_decode(part.clone())
+            val = "".clone()
+        }
+        if key.len() > 0 { o.push(key, jstrv(val)) }
+    }
+    o.finish()
+}
+
+pub fn json_answer(status: u16, move value: std.json.Value) -> http.Response {
+    let text = value.encode()
+    http.Response.text(status, move text).with_content_type("application/json")
+}
+
+pub fn json_error_answer(status: u16, code: str, description: str) -> http.Response {
+    let value = err_json(code, description)
+    json_answer(status, move value)
+}
+
+pub fn api_404() -> http.Response {
+    json_error_answer(404u16, "no_route", "No such API route")
+}
+
+pub fn api_405() -> http.Response {
+    json_error_answer(405u16, "method_not_allowed", "HTTP method not allowed for this route")
+}
+
+pub fn lookup_caller(store: Shared<Mutex<SharedState>>, key: str) -> Option<ApiKey> {
+    if key.len() == 0 { return .None }
+    Shared.with_mutex(store, |mut s: SharedState| -> Option<ApiKey> {
+        match state_find_api_key(s, key) {
+            .Some(i) => if s.api_keys[i].enabled { .Some(s.api_keys[i].clone()) } else { .None },
+            .None => .None,
+        }
+    })
+}
+
+pub layer Api(store: Shared<Mutex<SharedState>>): http.App needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/app/{action}/v1", 0u32)?
+        b.add(.Post, "/api/app/{action}/v1", 1u32)?
+        b.add(.Get, "/api/app/{action}", 2u32)?
+        b.add(.Post, "/api/app/{action}", 3u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            if res.status == 404u16 { return api_404() }
+            if res.status == 405u16 { return api_405() }
+            return res
+        }
+        let action: str = req.param(0) ?? ""
+        if action.len() == 0 { return api_404() }
+        let query: str = std.bytes.to_str(req.query()) ?? ""
+        let mut_input: std.json.Value = parse_query(query)
+        let body_len = req.body_bytes().len()
+        if body_len > 0u64 {
+            let parsed: Option<std.json.Value> = try {
+                Option.Some(std.json.decode_value_bytes(req.body_bytes(), 32u64)?)
+            } catch {
+                std.json.Bad { .. } => Option.None,
+            }
+            match parsed {
+                .Some(bv) => {
+                    if !bv.is_object() { return json_error_answer(200u16, "validation", "Request body must be a JSON object") }
+                    mut_input = j_merge(mut_input, bv)
+                },
+                .None => return json_error_answer(200u16, "validation", "Malformed JSON request body"),
+            }
+        }
+        if action == "status" {
+            let nobody = ApiKey { title: "status".clone(), privileges: admin_privileges() }
+            return match dispatch_action("status", mut_input, nobody, store) {
+                .Ok(v) => json_answer(200u16, move v),
+                .Err(e) => json_answer(200u16, err_from(e)),
+            }
+        }
+        // API key can arrive in the header, the query string or the JSON body (body wins on conflict).
+        let header_key: str = req.header("X-API-Key") ?? ""
+        let body_key: str = j_str(mut_input.clone(), "api_key", "")
+        let key: str = if body_key.len() > 0 { body_key } else if header_key.len() > 0 { header_key } else { "" }
+        let caller = lookup_caller(store, key)
+        match caller {
+            .None => json_error_answer(200u16, "session", "No Session ID or API Key could be found"),
+            .Some(api_key) => match dispatch_action(action.clone(), mut_input, api_key, store) {
+                .Ok(v) => json_answer(200u16, move v),
+                .Err(e) => json_answer(200u16, err_from(e)),
+            },
+        }
+    }
+}
+
+test "url_decode and parse_query" {
+    let q = parse_query("id=abc123&api_key=deadbeef&title=hello%20world&x=a+b")
+    assert j_str(q, "id", "") == "abc123"
+    assert j_str(q, "api_key", "") == "deadbeef"
+    assert j_str(q, "title", "") == "hello world"
+    assert j_str(q, "x", "") == "a b"
+}

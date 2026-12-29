@@ -1,0 +1,61 @@
+namespace skcheduler.daemon
+
+@derive(Eq, Show)
+pub struct ApiErr {
+    pub code: str
+    pub description: str
+}
+
+pub fn api_err(code: str, description: str) -> ApiErr {
+    ApiErr { code: code.clone(), description: description.clone() }
+}
+
+
+// Builds the standard Cronicle-style error envelope.
+pub fn err_json(code: str, description: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("code", jstrv(code))
+    o.push("description", jstrv(description))
+    o.finish()
+}
+
+pub fn err_from(e: ApiErr) -> std.json.Value { err_json(e.code, e.description) }
+
+// Builds {"code":0} plus optional extra members.
+pub fn ok_json(extra: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("code", ju64v(0))
+    if extra is .Object { keys, values } {
+        for i in 0..keys.len() { o.push(keys[i].clone(), values[i].clone()) }
+    }
+    o.finish()
+}
+
+pub fn kv(k: str, v: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push(k.clone(), v)
+    o.finish()
+}
+
+pub fn list_meta(length: u64, page_size: u64, offset: u64) -> std.json.Value {
+    let last: u64 = if page_size == 0 || length == 0 { 0 } else { (length - 1) / page_size }
+    let first_page: u64 = if page_size == 0 { 0 } else { offset / page_size }
+    let o = std.json.object()
+    o.push("page_size", ju64v(page_size))
+    o.push("first_page", ju64v(first_page))
+    o.push("last_page", ju64v(last))
+    o.push("length", ju64v(length))
+    o.push("type", jstrv("list"))
+    o.finish()
+}
+
+// Privilege checks. The API key's own privileges are passed in by the HTTP layer.
+pub fn is_admin(p: Privileges) -> bool { p.admin }
+
+test "error and ok envelopes" {
+    let e = err_json("validation", "bad input")
+    assert e.encode() == "{\"code\":\"validation\",\"description\":\"bad input\"}"
+    let ok = ok_json(kv("id", jstrv("abc")))
+    assert ok.encode() == "{\"code\":0,\"id\":\"abc\"}"
+    assert list_meta(12, 50, 0).encode().contains("\"length\":12")
+}
