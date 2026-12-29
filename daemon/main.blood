@@ -29,7 +29,10 @@ pub fn usage_text() -> str {
 pub fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
     let args = std.os.args()
     let first = if args.len() > 0u64 { args[0].clone() } else { "serve".clone() }
-    let mode = if first.starts_with("--") { "serve".clone() } else { first.clone() }
+    let mode = if first == "--help" || first == "-h" { "help".clone() }
+        else if first == "--version" { "version".clone() }
+        else if first.starts_with("--") { "serve".clone() }
+        else { first.clone() }
     if mode == "version" || mode == "--version" {
         let _ = try { std.sys.Stdio.write_out("skcheduler 0.1.0\n")? } catch { _ => () }
         return 0
