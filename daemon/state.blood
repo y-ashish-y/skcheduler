@@ -33,6 +33,8 @@ pub struct SharedState {
     pub jobs_dir: str = ""
     pub port: u64 = 3012
     pub last_minute: i64 = 0
+    pub mcp_window_ms: u64 = 0
+    pub mcp_count: u64 = 0
 }
 
 pub fn floor_minute(unix_secs: i64) -> i64 {

@@ -61,15 +61,16 @@ Status: `done`, `partial` (working with a listed limitation), or `excluded` (out
 | API keys, active/disabled, privileges | done | E2E 12; full CRUD + privileges API; desktop list/create/disable/delete (editing privileges of an existing key is API-only) |
 | Scheduler on/off state | done | E2E 11; desktop header toggle |
 | Settings (SMTP, webhook, base URL, limits, env) | done | API checked; SMTP password never returned; desktop Settings screen |
-| Documented `/api/app/*/v1` calls | done | E2E 01-14 exercise status, schedule, events, histories, run, job status/active, update_job(s), abort, master state, logs, queues, categories/plugins/keys/settings |
+| Documented `/api/app/*/v1` calls | done | E2E 01-14 exercise status, schedule, events, histories, run, job status/active, update_job(s), abort, master state, logs, queues, categories/plugins/keys/settings; E2E 15 covers the local MCP endpoint |
 | Localhost-only binding, API key auth | done | `http.serve_with` loopback only; header/query/body key forms; disabled and restricted keys rejected (E2E 02/12) |
 | Backup export/import | done | `skchedulerd export FILE` / `import FILE`; JSON bundle of events/categories/plugins/keys/settings (no history/logs), verified by round-trip into a fresh data dir |
 | Desktop UI screens | done | Dashboard, Schedule, Event editor, Jobs (active/completed/queue + detail/log), Event Stats, Categories, Plugins, Activity, API Keys, Settings. Refreshed native design system: layered dark surfaces, indigo accent, Inter-style system sans + monospace numerals, custom vector icons, grouped sidebar with connection footer, header scheduler pill + Refresh (R) + New Schedule (N) shortcuts, KPI hierarchy, balanced operations panels and empty states. Shell scripts use a line-by-line editor rather than a single textarea; Time Machine control is not exposed |
 | Linux packaging | done | `scripts/build-linux.sh` builds `dist/skcheduler-linux-x86_64.tar.gz` with both binaries, wgpu-native, desktop entry, icon and per-user `install.sh`; launcher auto-starts/reuses `skchedulerd` on a free loopback port and cleans up the daemon it started (verified) |
-| Python E2E test | done | `python3 tests/e2e.py`: 14/14 scenarios pass, including real-minute scheduling |
+| Local MCP endpoint | done | `POST /mcp` on the daemon, MCP 2026-07-28 (stateless Streamable HTTP, JSON, per-request `_meta`, `server/discover`, no sessions/SSE); 10 schedule/job/log tools with `params.script` shell scripts and Cronicle timing or `{"crontab":"..."}`; same API keys (`Authorization: Bearer` / `X-API-Key`, privileges enforced); loopback-only, Origin check, no CORS, 300 req/min; `<data-dir>/runtime.json` discovery; tool errors as `isError` results. Verified by E2E 15 and `tests/mcp_sdk_check.py` (official SDK 2.4.1). A skcheduler local automation feature, not xyOps |
+| Python E2E test | done | `python3 tests/e2e.py`: 15/15 scenarios pass, including real-minute scheduling and the MCP endpoint |
 
 ## Deliberately excluded
 
 Multi-server workers, server groups and targeting, auto-discovery, primary/backup failover, multiplexing/stagger and server-selection algorithms, user accounts/login/roles/sessions, Couchbase/S3/MySQL storage backends, Cronicle web UI assets, and macOS packaging (Linux-specific process/packaging code is isolated so it can be ported).
 
-Everything unique to xyOps is excluded: visual workflows, monitoring/alerting, incident tickets, satellites, terminals, vaults, buckets, snapshots, marketplace, SSO, Docker, MCP, and saved searches.
+Everything unique to xyOps is excluded: visual workflows, monitoring/alerting, incident tickets, satellites, terminals, vaults, buckets, snapshots, marketplace, SSO, Docker, and saved searches.

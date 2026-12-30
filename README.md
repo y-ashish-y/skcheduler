@@ -11,7 +11,7 @@ Status: **v0.1.0**, Linux. Feature-by-feature status and known limitations are i
 - **Schedule:** Cronicle timing dimensions (years, months, days, weekdays, hours, minutes), crontab import, IANA timezones, one-minute ticks, catch-up mode, event cursor, run-now with custom clock, category/event concurrency, queues with limits, retries, timeout, abort, chains, webhooks, SMTP notifications, CPU/RAM/log limits, notes.
 - **Plugins:** Cronicle JSON stdin/stdout protocol, progress, performance metrics, `JOB_*`/`CRONICLE` environment, built-in Shell and HTTP Request plugins, custom executables with parameters.
 - **Operations:** dashboard, job history and event stats, live logs, activity log, categories, plugins, API keys, settings, scheduler on/off.
-- **Automation:** all documented Cronicle `/api/app/*/v1` calls on loopback, plus local admin endpoints used by the UI and `tests/e2e.py`.
+- **Automation:** all documented Cronicle `/api/app/*/v1` calls on loopback, plus local admin endpoints used by the UI and `tests/e2e.py`, and a local MCP endpoint for agents.
 - **Desktop UI:** native Blood `ui` app (no webview) with a layered dark design system, vector icons, grouped sidebar, keyboard shortcuts (`R` refresh, `N` new schedule), and Dashboard, Schedule, Event editor, Jobs, Event Stats, Categories, Plugins, Activity, API Keys and Settings.
 
 Not included: multi-server clusters, server groups/failover/discovery, user login/roles, external storage engines, and every xyOps feature. See [docs/parity.md](docs/parity.md) for partial items.
@@ -73,6 +73,32 @@ LD_LIBRARY_PATH="$HOME/.local/wgpu-native/lib" ./build/skcheduler \
 
 If `--api-key` is omitted the desktop reads `<data-dir>/ui.key`. When the daemon is unreachable the UI shows a connection banner with Retry.
 
+## MCP for agents
+
+`skchedulerd` exposes a local MCP endpoint at `POST http://127.0.0.1:<port>/mcp` (MCP **2026-07-28**, stateless Streamable HTTP, JSON responses, no sessions/SSE; `GET`/`DELETE` return 405). The port is whichever the daemon chose — the launcher tries 3012–3023, default 3012. On start the daemon writes `<data-dir>/runtime.json` with `version`, `pid`, `port`, `api_url`, `mcp_url` and `protocol_version` (no API key) so agents can discover it.
+
+Auth uses the same API keys: `Authorization: Bearer <key>` (preferred, e.g. from `<data-dir>/ui.key`) or `X-API-Key`; key privileges are enforced by the existing action handlers. Missing/invalid key returns 401. Loopback only; a present `Origin` must be loopback (`localhost`, `127.0.0.1`, `[::1]`) else 403; no CORS; 300 requests/minute per daemon (429 beyond that). Older handshake-era MCP versions (2025-06-18 / 2025-11-25) are not supported over HTTP.
+
+```json
+{
+  "mcpServers": {
+    "skcheduler": {
+      "type": "http",
+      "url": "http://127.0.0.1:3013/mcp",
+      "headers": { "Authorization": "Bearer <api-key-from-ui.key>" }
+    }
+  }
+}
+```
+
+Tools (10): `list_schedules`, `get_schedule`, `create_schedule`, `update_schedule`, `delete_schedule`, `run_schedule`, `list_jobs`, `get_job`, `get_job_log`, `abort_job`. Schedules are tasks/events; jobs are runs. Shell scripts go in `params.script`; timing accepts Cronicle timing dimensions or `{"crontab":"..."}`. `get_job_log` pages with `offset`/`limit` (default 64 KiB, max 2 MB). Typical flow: `list_schedules` → `get_schedule` → `create_schedule`/`update_schedule`/`delete_schedule`; `run_schedule` → `get_job` until terminal → `get_job_log`; `list_jobs` for recent runs. Only schedule/job/log tools are exposed (no settings, API keys, plugins or categories).
+
+This is a skcheduler local automation feature, not xyOps. Verify the endpoint with the official MCP Python SDK:
+
+```sh
+uv tool run --from uv==0.14.0 uv run --python 3.15.3 --with mcp==2.4.1 tests/mcp_sdk_check.py
+```
+
 ## Test
 
 ```sh
@@ -81,7 +107,7 @@ python3 tests/e2e.py                  # full suite, includes one real minute tic
 python3 tests/e2e.py --skip-schedule  # faster, skips the real minute tick
 ```
 
-`tests/e2e.py` is a stdlib-only black-box suite. It starts the compiled `skchedulerd` against a temporary data dir and exercises auth, event CRUD/validation, shell and JSON plugins, retries/chains, timeout process-tree kill, abort, concurrency/queue/flush, webhook headers, scheduler state, API key privileges, real-minute scheduling and restart persistence. It reports 14/14 passing.
+`tests/e2e.py` is a stdlib-only black-box suite. It starts the compiled `skchedulerd` against a temporary data dir and exercises auth, event CRUD/validation, shell and JSON plugins, retries/chains, timeout process-tree kill, abort, concurrency/queue/flush, webhook headers, scheduler state, API key privileges, real-minute scheduling, restart persistence and the local MCP endpoint. It reports 15/15 passing.
 
 Other CLI helpers:
 

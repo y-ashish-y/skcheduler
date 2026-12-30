@@ -4,7 +4,8 @@
 Starts build/skchedulerd against a throwaway data directory on a free loopback
 port, with a known admin API key, and exercises the documented REST API,
 scheduler tick, job runner (shell + JSON plugin protocols), webhooks, queues,
-retries/chains, timeouts/aborts, API key privileges and restart persistence.
+retries/chains, timeouts/aborts, API key privileges, restart persistence and
+the local MCP endpoint (protocol, auth, tools, jobs, logs).
 
 Scenarios
   1. status without key (version, hostname, pid, tick_age)
@@ -21,6 +22,8 @@ Scenarios
  12. real scheduler minute tick (skipped with --skip-schedule)
  13. persistence of events/history across daemon restart
  14. API keys: restricted key denied run_event, reads allowed, delete/invalid
+ 15. MCP 2026-07-28: auth/origin/headers, discover, tools, CRUD, jobs, logs,
+     privileges
 
 Usage:
   python3 tests/e2e.py [--daemon PATH] [--port PORT] [--admin-key KEY]
@@ -34,6 +37,7 @@ library only. Leaves no daemon or job child processes behind on exit.
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -1506,6 +1510,547 @@ def scenario_restart(api, ctx):
     log = get_log(api2, manual_job, method="GET")["log"]
     assert "manual-stdout-line" in log, (
         f"persisted job log missing after restart: {log!r}")
+
+
+@scenario("MCP 2026-07-28: protocol, auth, tools, jobs and logs")
+def scenario_mcp(api, ctx):
+    port = ctx.port
+    admin = ctx.admin_key
+    proto = "2026-07-28"
+    version_key = "io.modelcontextprotocol/protocolVersion"
+    caps_key = "io.modelcontextprotocol/clientCapabilities"
+    info_key = "io.modelcontextprotocol/clientInfo"
+    server_info_key = "io.modelcontextprotocol/serverInfo"
+    expected_server_info = {"name": "skcheduler", "version": "0.1.0"}
+
+    def modern(method, params=None, version=proto):
+        p = dict(params or {})
+        p["_meta"] = {
+            version_key: version,
+            caps_key: {},
+            info_key: {"name": "sk-e2e", "version": "1.0"},
+        }
+        return {"jsonrpc": "2.0", "id": 1, "method": method, "params": p}
+
+    def mcp_http(method, payload=None, key=admin, auth="bearer",
+                 extra_headers=None, origin=None, drop=(), path="/mcp",
+                 timeout=20.0):
+        headers = {}
+        if key is not None:
+            if auth == "bearer":
+                headers["Authorization"] = f"Bearer {key}"
+            elif auth == "x-api-key":
+                headers["X-API-Key"] = key
+            else:
+                raise ValueError(f"unknown MCP auth mode: {auth}")
+        if origin is not None:
+            headers["Origin"] = origin
+        body = None
+        if payload is not None:
+            body = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+            headers["Accept"] = "application/json"
+            p = payload.get("params") if isinstance(payload, dict) else None
+            if isinstance(p, dict) and isinstance(p.get("_meta"), dict):
+                pv = p["_meta"].get(version_key)
+                if isinstance(pv, str):
+                    headers["MCP-Protocol-Version"] = pv
+            if isinstance(payload, dict) and isinstance(payload.get("method"),
+                                                        str):
+                headers["Mcp-Method"] = payload["method"]
+                if (payload["method"] == "tools/call"
+                        and isinstance(p, dict)
+                        and isinstance(p.get("name"), str)):
+                    headers["Mcp-Name"] = p["name"]
+        if extra_headers:
+            headers.update(extra_headers)
+        for name in drop:
+            for existing in list(headers):
+                if existing.lower() == name.lower():
+                    del headers[existing]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            status = resp.status
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+            raw = resp.read()
+        except Exception as exc:
+            raise AssertionError(
+                f"MCP {method} {path} failed: {exc}") from exc
+        finally:
+            conn.close()
+        text = raw.decode("utf-8", "replace")
+        parsed = None
+        if text.strip():
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                parsed = text
+        return status, resp_headers, parsed
+
+    def expect_rpc_error(label, payload, expected_code, status=400, **kw):
+        st, _, parsed = mcp_http("POST", payload, **kw)
+        assert st == status, (
+            f"{label}: expected HTTP {status}, got {st}: {parsed!r}"[:1200])
+        assert isinstance(parsed, dict), (
+            f"{label}: expected JSON-RPC error object, got {parsed!r}"
+            [:1200])
+        assert parsed.get("jsonrpc") == "2.0", (
+            f"{label}: missing jsonrpc 2.0: {parsed!r}"[:1200])
+        err = parsed.get("error")
+        assert isinstance(err, dict), (
+            f"{label}: missing error object: {parsed!r}"[:1200])
+        assert as_int(err.get("code"), f"{label} error code") == expected_code, (
+            f"{label}: expected error code {expected_code}, got {parsed!r}"
+            [:1200])
+        msg = err.get("message")
+        assert isinstance(msg, str) and msg.strip(), (
+            f"{label}: error message missing: {parsed!r}"[:1200])
+        return err
+
+    def rpc(payload, **kw):
+        st, _, parsed = mcp_http("POST", payload, **kw)
+        method = payload.get("method") if isinstance(payload, dict) else "?"
+        assert st == 200, (
+            f"MCP {method}: expected HTTP 200, got {st}: {parsed!r}"[:1200])
+        assert isinstance(parsed, dict), (
+            f"MCP {method}: expected JSON object, got {parsed!r}"[:1200])
+        assert parsed.get("jsonrpc") == "2.0", (
+            f"MCP {method}: missing jsonrpc 2.0: {parsed!r}"[:1200])
+        assert parsed.get("error") is None, (
+            f"MCP {method}: unexpected JSON-RPC error: {parsed!r}"[:1200])
+        result = parsed.get("result")
+        assert isinstance(result, dict), (
+            f"MCP {method}: missing result object: {parsed!r}"[:1200])
+        assert result.get("resultType") == "complete", (
+            f"MCP {method}: resultType != complete: {result!r}"[:1200])
+        smeta = result.get("_meta")
+        assert isinstance(smeta, dict), (
+            f"MCP {method}: missing result._meta: {result!r}"[:1200])
+        assert smeta.get(server_info_key) == expected_server_info, (
+            f"MCP {method}: bad serverInfo meta: {smeta!r}"[:1200])
+        return result
+
+    def call_tool(name, arguments, **kw):
+        payload = modern("tools/call", {"name": name, "arguments": arguments})
+        result = rpc(payload, **kw)
+        content = result.get("content")
+        assert isinstance(content, list) and content, (
+            f"tools/call {name}: missing content array: {result!r}"[:1200])
+        structured = result.get("structuredContent")
+        assert isinstance(structured, dict), (
+            f"tools/call {name}: missing structuredContent: {result!r}"
+            [:1200])
+        text_obj = None
+        for item in content:
+            if not isinstance(item, dict) or item.get("type") != "text":
+                continue
+            text = item.get("text")
+            if not isinstance(text, str):
+                continue
+            try:
+                parsed_text = json.loads(text)
+            except Exception:
+                continue
+            if isinstance(parsed_text, dict):
+                text_obj = parsed_text
+                break
+        assert isinstance(text_obj, dict), (
+            f"tools/call {name}: content missing text JSON: {result!r}"
+            [:1200])
+        assert text_obj == structured, (
+            f"tools/call {name}: text JSON differs from structuredContent: "
+            f"{text_obj!r} vs {structured!r}"[:1200])
+        return result
+
+    def ok_tool(name, arguments, **kw):
+        result = call_tool(name, arguments, **kw)
+        assert result.get("isError") is not True, (
+            f"tools/call {name}: unexpected isError result: {result!r}"
+            [:1200])
+        sc = result["structuredContent"]
+        assert as_int(sc.get("code"), f"{name}.code") == 0, (
+            f"tools/call {name}: expected code 0, got {sc!r}"[:1200])
+        return sc
+
+    def err_tool(name, arguments, **kw):
+        result = call_tool(name, arguments, **kw)
+        assert result.get("isError") is True, (
+            f"tools/call {name}: expected isError true, got {result!r}"
+            [:1200])
+        sc = result["structuredContent"]
+        code = sc.get("code")
+        assert isinstance(code, str) and code.strip(), (
+            f"tools/call {name}: error result missing code: {sc!r}"[:1200])
+        desc = sc.get("description")
+        assert isinstance(desc, str) and desc.strip(), (
+            f"tools/call {name}: error result missing description: {sc!r}"
+            [:1200])
+        return sc
+
+    # 1. Transport, auth, method and Origin checks.
+    discover = modern("server/discover")
+    st, _, parsed = mcp_http("POST", discover, key=None)
+    assert st == 401, f"MCP without key expected 401, got {st}: {parsed!r}"
+    wrong_key = "0" * 32 if admin != "0" * 32 else "f" * 32
+    st, _, parsed = mcp_http("POST", discover, key=wrong_key)
+    assert st == 401, f"MCP wrong key expected 401, got {st}: {parsed!r}"
+    st, _, parsed = mcp_http(
+        "POST", discover, key=None,
+        path="/mcp?api_key=" + urllib.parse.quote(admin))
+    assert st == 401, f"MCP query key expected 401, got {st}: {parsed!r}"
+    rpc(discover, auth="x-api-key")
+    for verb in ("GET", "DELETE"):
+        st, _, parsed = mcp_http(verb, None)
+        assert st == 405, (
+            f"MCP {verb} expected 405, got {st}: {parsed!r}")
+    st, _, parsed = mcp_http("POST", discover, origin="https://evil.example")
+    assert st == 403, f"MCP evil Origin expected 403, got {st}: {parsed!r}"
+    rpc(discover, origin="http://localhost:9999")
+
+    runtime_path = ctx.daemon.data_dir / "runtime.json"
+    assert runtime_path.is_file(), "daemon did not write runtime.json"
+    runtime_info = json.loads(runtime_path.read_text(encoding="utf-8"))
+    assert runtime_info.get("mcp_url") == f"http://127.0.0.1:{port}/mcp", (
+        f"runtime.json mcp_url: {runtime_info!r}")
+    assert runtime_info.get("api_url") == f"http://127.0.0.1:{port}", (
+        f"runtime.json api_url: {runtime_info!r}")
+    assert runtime_info.get("protocol_version") == proto, (
+        f"runtime.json protocol_version: {runtime_info!r}")
+    assert runtime_info.get("port") == port, (
+        f"runtime.json port: {runtime_info!r}")
+    assert not any("key" in str(k).lower() for k in runtime_info), (
+        f"runtime.json must not contain a key: {runtime_info!r}")
+
+    # 2. Strict modern protocol headers, _meta, version and method checks.
+    expect_rpc_error("tools/list missing Mcp-Method", modern("tools/list"),
+                     -32020, drop=("Mcp-Method",))
+    expect_rpc_error("tools/list mismatched Mcp-Method", modern("tools/list"),
+                     -32020, extra_headers={"Mcp-Method": "server/discover"})
+    expect_rpc_error("discover missing protocol header", discover, -32020,
+                     drop=("MCP-Protocol-Version",))
+    expect_rpc_error("discover mismatched protocol header", discover, -32020,
+                     extra_headers={"MCP-Protocol-Version": "2026-07-27"})
+    tool_call = modern("tools/call", {
+        "name": "list_schedules", "arguments": {"limit": 1},
+    })
+    expect_rpc_error("tools/call missing Mcp-Name", tool_call, -32020,
+                     drop=("Mcp-Name",))
+    expect_rpc_error("tools/call mismatched Mcp-Name", tool_call, -32020,
+                     extra_headers={"Mcp-Name": "get_schedule"})
+
+    no_meta = modern("tools/list")
+    del no_meta["params"]["_meta"]
+    expect_rpc_error(
+        "tools/list missing _meta", no_meta, -32602,
+        extra_headers={"MCP-Protocol-Version": proto,
+                       "Mcp-Method": "tools/list"})
+    no_caps = modern("tools/list")
+    del no_caps["params"]["_meta"][caps_key]
+    expect_rpc_error("tools/list missing clientCapabilities", no_caps, -32602)
+
+    old = modern("server/discover", version="1900-01-01")
+    err = expect_rpc_error("unsupported version", old, -32022)
+    err_data = err.get("data")
+    assert isinstance(err_data, dict), (
+        f"unsupported version error missing data: {err!r}")
+    supported = err_data.get("supported")
+    assert supported == [proto], (
+        f"unsupported version error supported list: {err!r}")
+
+    expect_rpc_error("unknown method", modern("does/not/exist"), -32601,
+                     status=404)
+
+    notif = modern("notifications/initialized")
+    notif.pop("id")
+    st, _, parsed = mcp_http("POST", notif)
+    assert st == 202, (
+        f"MCP notification expected HTTP 202, got {st}: {parsed!r}")
+    assert parsed is None, (
+        f"MCP notification expected empty body, got {parsed!r}")
+
+    # 3. Discovery and deterministic tool catalog.
+    disc = rpc(modern("server/discover"))
+    supported = disc.get("supportedVersions")
+    assert supported == [proto], (
+        f"server/discover supportedVersions: {disc!r}")
+    caps = disc.get("capabilities")
+    assert isinstance(caps, dict) and caps.get("tools") is not None, (
+        f"server/discover capabilities.tools missing: {disc!r}")
+    si = (disc.get("_meta") or {}).get(server_info_key) if isinstance(
+        disc.get("_meta"), dict) else None
+    assert (isinstance(si, dict) and si.get("name") == "skcheduler"
+            and si.get("version") == "0.1.0"), (
+        f"server/discover _meta.serverInfo: {disc!r}")
+    instructions = disc.get("instructions")
+    assert isinstance(instructions, str) and instructions.strip(), (
+        f"server/discover instructions: {disc!r}")
+
+    required_tools = [
+        "list_schedules", "get_schedule", "create_schedule",
+        "update_schedule", "delete_schedule", "run_schedule",
+        "list_jobs", "get_job", "get_job_log", "abort_job",
+    ]
+
+    def list_tools(**kw):
+        res = rpc(modern("tools/list"), **kw)
+        tools = res.get("tools")
+        assert isinstance(tools, list), f"tools/list missing tools: {res!r}"
+        return tools
+
+    tools1 = list_tools()
+    names1 = []
+    for tool in tools1:
+        assert isinstance(tool, dict), f"tools/list tool not object: {tool!r}"
+        name = tool.get("name")
+        assert isinstance(name, str) and name, f"tools/list bad name: {tool!r}"
+        names1.append(name)
+        desc = tool.get("description")
+        assert isinstance(desc, str) and desc.strip(), (
+            f"tools/list {name}: missing description: {tool!r}")
+        schema = tool.get("inputSchema")
+        assert isinstance(schema, dict) and schema.get("type") == "object", (
+            f"tools/list {name}: inputSchema must be object: {tool!r}")
+        assert isinstance(tool.get("annotations"), dict), (
+            f"tools/list {name}: missing annotations object: {tool!r}")
+    missing_tools = [n for n in required_tools if n not in names1]
+    assert not missing_tools, (
+        f"tools/list missing required tools: {missing_tools!r}")
+    assert len(names1) == len(set(names1)), (
+        f"tools/list has duplicate names: {names1!r}")
+    tools2 = list_tools()
+    names2 = [t.get("name") for t in tools2 if isinstance(t, dict)]
+    assert names2 == names1, (
+        f"tools/list order not deterministic: {names1!r} vs {names2!r}")
+
+    # 4. Schedule CRUD, manual run, job/log reads and delete.
+    suffix = f"{int(time.time() * 1000):x}{os.getpid() & 0xffff:04x}"
+    title = f"MCP task {suffix}"
+    script = f"echo MCP_E2E_OK_{suffix}"
+    created = ok_tool("create_schedule", {
+        "title": title,
+        "enabled": True,
+        "category": "general",
+        "plugin": "shell",
+        "params": {"script": script},
+        "timing": {"crontab": "0 0 1 1 *"},
+        "notes": "created via MCP",
+    })
+    eid = created.get("id")
+    assert isinstance(eid, str) and re.fullmatch(r"[0-9a-f]{8}", eid), (
+        f"create_schedule expected 8-hex id, got {created!r}")
+
+    listed = ok_tool("list_schedules", {"limit": 100, "offset": 0})
+    rows = listed.get("rows")
+    assert isinstance(rows, list), f"list_schedules rows: {listed!r}"
+    assert isinstance(listed.get("list"), dict), (
+        f"list_schedules missing list: {listed!r}")
+    assert any(isinstance(r, dict) and r.get("id") == eid for r in rows), (
+        f"create_schedule id {eid} missing from list_schedules")
+
+    got = ok_tool("get_schedule", {"id": eid})
+    ev = got.get("event")
+    assert isinstance(ev, dict), f"get_schedule missing event: {got!r}"
+    assert ev.get("id") == eid, f"get_schedule event id: {ev!r}"
+    assert ev.get("title") == title, f"get_schedule title: {ev!r}"
+    assert ev.get("notes") == "created via MCP", (
+        f"get_schedule notes: {ev!r}")
+    ev_params = ev.get("params")
+    assert isinstance(ev_params, dict) and ev_params.get("script") == script, (
+        f"get_schedule script: {ev!r}")
+
+    missing_event = "ffffffff" if eid != "ffffffff" else "eeeeeeee"
+    sc = err_tool("get_schedule", {"id": missing_event})
+    assert sc.get("code") == "no_such_event", (
+        f"get_schedule missing id expected no_such_event: {sc!r}")
+
+    updated_title = f"MCP task updated {suffix}"
+    updated_script = f"echo MCP_E2E_UPDATED_{suffix}"
+    ok_tool("update_schedule", {
+        "id": eid,
+        "title": updated_title,
+        "notes": "updated via MCP",
+        "enabled": False,
+    })
+    got2 = ok_tool("get_schedule", {"id": eid})
+    ev2 = got2.get("event")
+    assert isinstance(ev2, dict), f"get_schedule after update: {got2!r}"
+    assert ev2.get("title") == updated_title, (
+        f"update_schedule title not applied: {ev2!r}")
+    assert ev2.get("notes") == "updated via MCP", (
+        f"update_schedule notes not applied: {ev2!r}")
+    assert flag(ev2.get("enabled")) is False, (
+        f"update_schedule enabled false not applied: {ev2!r}")
+    ok_tool("update_schedule", {"id": eid, "enabled": True})
+    ev3 = ok_tool("get_schedule", {"id": eid}).get("event")
+    assert isinstance(ev3, dict) and flag(ev3.get("enabled")) is True, (
+        f"update_schedule enabled true not applied: {ev3!r}")
+    ok_tool("update_schedule", {
+        "id": eid, "params": {"script": updated_script},
+    })
+    ev4 = ok_tool("get_schedule", {"id": eid}).get("event")
+    assert isinstance(ev4, dict), (
+        f"get_schedule after params update: {ev4!r}")
+    p4 = ev4.get("params")
+    assert isinstance(p4, dict) and p4.get("script") == updated_script, (
+        f"update_schedule params script not applied: {ev4!r}")
+
+    bad = err_tool("create_schedule", {
+        "enabled": True,
+        "category": "general",
+        "plugin": "shell",
+        "params": {"script": "echo missing-title"},
+        "timing": {"crontab": "0 0 1 1 *"},
+    })
+    assert isinstance(bad.get("description"), str) \
+        and bad["description"].strip(), (
+        f"missing title error description: {bad!r}")
+
+    run = ok_tool("run_schedule", {"id": eid})
+    ids = run.get("ids")
+    assert (isinstance(ids, list) and len(ids) == 1
+            and isinstance(ids[0], str) and ids[0].startswith("j")), (
+        f"run_schedule ids: {run!r}")
+    jid = ids[0]
+
+    def mcp_job():
+        sc = ok_tool("get_job", {"id": jid})
+        job = sc.get("job")
+        assert isinstance(job, dict), f"get_job missing job: {sc!r}"
+        return job if job_terminal(job) else None
+
+    job = poll(mcp_job, 15.0, 0.1, f"MCP job {jid} to finish")
+    assert str(job.get("status", "")).lower() == "complete", (
+        f"MCP job status: {job!r}")
+    assert as_int(job.get("code"), "MCP job code") == 0, (
+        f"MCP job code: {job!r}")
+    job_pid = job.get("pid")
+    if (isinstance(job_pid, int) and not isinstance(job_pid, bool)
+            and job_pid > 0):
+        wait_pid_dead(job_pid, timeout=3.0, what="MCP job process")
+
+    log_sc = ok_tool("get_job_log", {"id": jid})
+    assert log_sc.get("id") == jid, f"get_job_log id: {log_sc!r}"
+    log = log_sc.get("log")
+    assert isinstance(log, str), f"get_job_log log: {log_sc!r}"
+    marker = f"MCP_E2E_UPDATED_{suffix}"
+    assert marker in log, f"MCP job log missing updated marker: {log!r}"
+    log_size = as_int(log_sc.get("size"), "get_job_log.size")
+    assert log_size == len(log), (
+        f"get_job_log size {log_size} != len(log) {len(log)}")
+    assert as_int(log_sc.get("offset"), "get_job_log.offset") == 0, (
+        f"get_job_log offset: {log_sc!r}")
+
+    page = ok_tool("get_job_log", {"id": jid, "offset": 2, "limit": 8})
+    chunk = page.get("log")
+    assert isinstance(chunk, str), f"get_job_log page log: {page!r}"
+    assert len(chunk) <= 8, f"get_job_log page exceeded limit: {chunk!r}"
+    assert chunk == log[2:10], (
+        f"get_job_log page mismatch: {chunk!r} vs {log[2:10]!r}")
+    assert as_int(page.get("size"), "get_job_log page size") == log_size, (
+        f"get_job_log page size changed: {page!r}")
+    assert as_int(page.get("offset"), "get_job_log page offset") == 2, (
+        f"get_job_log page offset: {page!r}")
+
+    sc = err_tool("get_job_log", {"id": "j0000000000"})
+    assert sc.get("code") == "no_such_job", (
+        f"get_job_log unknown id expected no_such_job: {sc!r}")
+
+    jobs_sc = ok_tool("list_jobs", {"event_id": eid, "limit": 5})
+    jrows = jobs_sc.get("rows")
+    assert isinstance(jrows, list), f"list_jobs rows: {jobs_sc!r}"
+    assert isinstance(jobs_sc.get("list"), dict), (
+        f"list_jobs missing list: {jobs_sc!r}")
+    assert any(isinstance(r, dict) and r.get("id") == jid for r in jrows), (
+        f"list_jobs(event_id) missing job {jid}: {jobs_sc!r}")
+
+    all_jobs = ok_tool("list_jobs", {"limit": 50})
+    all_rows = all_jobs.get("rows")
+    assert isinstance(all_rows, list), f"list_jobs rows: {all_jobs!r}"
+    assert any(isinstance(r, dict) and r.get("id") == jid for r in all_rows), (
+        f"list_jobs missing job {jid} in recent 50")
+
+    ok_tool("delete_schedule", {"id": eid})
+    after = ok_tool("list_schedules", {"limit": 100, "offset": 0})
+    arows = after.get("rows")
+    assert isinstance(arows, list), f"list_schedules after delete: {after!r}"
+    assert not any(isinstance(r, dict) and r.get("id") == eid for r in arows), (
+        f"deleted schedule {eid} still in list_schedules")
+    sc = err_tool("get_schedule", {"id": eid})
+    assert sc.get("code") == "no_such_event", (
+        f"deleted schedule expected no_such_event: {sc!r}")
+
+    # 5. Restricted API key over MCP: reads allowed, create denied.
+    restricted_key = f"{time.time_ns():032x}"[-32:]
+    if restricted_key == admin:
+        restricted_key = (
+            ("f" if admin[0] != "f" else "0") + restricted_key[1:])
+    key_resp = api.ok("create_api_key", {
+        "title": f"E2E MCP Restricted {suffix}",
+        "key": restricted_key,
+        "enabled": True,
+        "description": "e2e MCP restricted key",
+        "privileges": {
+            "admin": False,
+            "create_events": False,
+            "edit_events": False,
+            "delete_events": False,
+            "run_events": False,
+            "abort_events": False,
+            "state_update": False,
+            "job_read_only": False,
+        },
+    })
+    key_id = key_resp.get("id")
+    key_val = key_resp.get("key")
+    assert isinstance(key_id, str) and key_id.strip(), (
+        f"create_api_key missing id: {key_resp!r}")
+    assert isinstance(key_val, str) and key_val.strip(), (
+        f"create_api_key missing key: {key_resp!r}")
+
+    temp = ok_tool("create_schedule", {
+        "title": f"MCP restricted read {suffix}",
+        "enabled": False,
+        "category": "general",
+        "plugin": "shell",
+        "params": {"script": "echo MCP_E2E_RESTRICTED_READ"},
+        "timing": {"crontab": "0 0 1 1 *"},
+    })
+    temp_eid = temp.get("id")
+    assert isinstance(temp_eid, str) and re.fullmatch(r"[0-9a-f]{8}",
+                                                      temp_eid), (
+        f"temp create_schedule id: {temp!r}")
+    try:
+        rtools = list_tools(key=key_val)
+        assert isinstance(rtools, list) and rtools, (
+            f"restricted tools/list empty: {rtools!r}")
+        rget = ok_tool("get_schedule", {"id": temp_eid}, key=key_val)
+        rev = rget.get("event")
+        assert isinstance(rev, dict) and rev.get("id") == temp_eid, (
+            f"restricted get_schedule: {rget!r}")
+        rcreate = err_tool("create_schedule", {
+            "title": f"MCP restricted create {suffix}",
+            "enabled": False,
+            "category": "general",
+            "plugin": "shell",
+            "params": {"script": "echo MCP_E2E_RESTRICTED_CREATE"},
+            "timing": {"crontab": "0 0 1 1 *"},
+        }, key=key_val)
+        assert (str(rcreate.get("code", "")).lower() == "privilege"
+                or "privilege" in str(
+                    rcreate.get("description", "")).lower()), (
+            f"restricted create_schedule expected privilege error: "
+            f"{rcreate!r}")
+    finally:
+        api.ok("delete_api_key", {"id": key_id})
+        try:
+            ok_tool("delete_schedule", {"id": temp_eid})
+        except Exception:
+            pass
+    st, _, parsed = mcp_http("POST", modern("tools/list"), key=key_val)
+    assert st == 401, (
+        f"deleted MCP key expected 401, got {st}: {parsed!r}")
 
 
 # ---------------------------------------------------------------------------

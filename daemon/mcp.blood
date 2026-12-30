@@ -1,0 +1,471 @@
+namespace skcheduler.daemon
+
+// Local MCP 2026-07-28 endpoint (stateless Streamable HTTP, JSON responses).
+// The protocol state machine and tool catalog are Blood's `pkg/mcp`; this file is the thin
+// HTTP transport (headers, Origin, auth, rate limit) plus the bridge into dispatch_action.
+
+pub const MCP_PROTOCOL_VERSION: str = "2026-07-28"
+pub const MCP_RATE_LIMIT: u64 = 300u64
+pub const MCP_RATE_WINDOW_MS: u64 = 60_000u64
+pub const MCP_LOG_PAGE_DEFAULT: u64 = 65_536u64
+pub const MCP_LOG_PAGE_MAX: u64 = 2_000_000u64
+
+pub const MCP_INSTRUCTIONS: str = "skcheduler manages local scheduled tasks. A schedule is a task definition; a job is one run of a schedule. Use list_schedules and get_schedule to inspect schedules, create_schedule/update_schedule/delete_schedule to manage them, run_schedule to trigger one, list_jobs/get_job to find runs, get_job_log to read a run log (offset/limit paging), and abort_job to stop an active run. Shell scripts are passed in params.script. Timing accepts Cronicle dimensions or {crontab: '...'}; omit timing for on-demand only."
+
+// ---- transport helpers (pure, unit tested) ----
+
+pub fn mcp_error_json(code: i32, message: str) -> str {
+    let o = std.json.object()
+    o.push("jsonrpc", jstrv("2.0"))
+    let e = std.json.object()
+    e.push("code", ji64v(code.to_i64()))
+    e.push("message", jstrv(message))
+    o.push("error", e.finish())
+    o.finish().encode()
+}
+
+pub fn mcp_origin_allowed(origin: str) -> bool {
+    let o = origin.trim()
+    let prefixes: [str; 6] = [
+        "http://localhost".clone(), "https://localhost".clone(),
+        "http://127.0.0.1".clone(), "https://127.0.0.1".clone(),
+        "http://[::1]".clone(), "https://[::1]".clone(),
+    ]
+    for prefix in prefixes {
+        if o == prefix { return true }
+        if o.starts_with(prefix) && o.len() > prefix.len() {
+            if o.byte(prefix.len()) != 58u8 { continue }
+            let i = prefix.len() + 1u64
+            if i >= o.len() { continue }
+            let digits = true
+            while i < o.len() {
+                let b = o.byte(i)
+                if b < 48u8 || b > 57u8 { digits = false; break }
+                i += 1u64
+            }
+            if digits { return true }
+        }
+    }
+    false
+}
+
+// Returns "" when the mirrored HTTP headers match the JSON-RPC body, else the HeaderMismatch detail.
+pub fn mcp_mirror_error(method: str, tool_name: str, meta_version: str, header_version: str, header_method: str, header_name: str) -> str {
+    let hv = header_version.trim()
+    if hv.is_empty() { return "Missing MCP-Protocol-Version header" }
+    if hv != meta_version { return "Header mismatch: MCP-Protocol-Version header value '$hv' does not match body value '$meta_version'" }
+    let hm = header_method.trim()
+    if hm.is_empty() { return "Missing Mcp-Method header" }
+    if hm != method { return "Header mismatch: Mcp-Method header value '$hm' does not match body value '$method'" }
+    if method == "tools/call" {
+        let hn = header_name.trim()
+        if hn.is_empty() { return "Missing Mcp-Name header" }
+        if hn != tool_name { return "Header mismatch: Mcp-Name header value '$hn' does not match body value '$tool_name'" }
+    }
+    ""
+}
+
+// Fixed-window request limiter. Returns (window_start_ms, count, allowed).
+pub fn mcp_rate_step(now_ms: u64, window_ms: u64, count: u64, limit: u64) -> (u64, u64, bool) {
+    if window_ms == 0u64 || now_ms < window_ms || now_ms - window_ms >= MCP_RATE_WINDOW_MS {
+        return (now_ms, 1u64, limit > 0u64)
+    }
+    if count >= limit { return (window_ms, count, false) }
+    (window_ms, count + 1u64, true)
+}
+
+// pkg/mcp also knows the legacy handshake revisions; this HTTP endpoint serves only
+// 2026-07-28, so discovery and version errors must advertise only that revision.
+pub fn mcp_only_latest_versions(body: str) -> str {
+    let out = body.replace("\"supportedVersions\":[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\"]", "\"supportedVersions\":[\"2026-07-28\"]")
+    out.replace("\"supported\":[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\"]", "\"supported\":[\"2026-07-28\"]")
+}
+
+// Maps a JSON-RPC response body to the HTTP status required by the 2026-07-28 transport.
+pub fn mcp_status_for_body(body: str) -> u16 {
+    let v = std.json.Value.parse(body) ?? .Null
+    if v.get_view("error") is .Some(err) {
+        let code = j_i64(err, "code", 0)
+        if code == -32601 { return 404u16 }
+        if code == -32603 { return 500u16 }
+        return 400u16
+    }
+    200u16
+}
+
+pub fn mcp_runtime_json(port: u16) -> str needs { std.sys.Process } {
+    let o = std.json.object()
+    o.push("version", jstrv("0.1.0"))
+    o.push("pid", ju64v(std.sys.Process.pid().to_u64()))
+    o.push("port", ju64v(port.to_u64()))
+    o.push("api_url", jstrv("http://127.0.0.1:${port}"))
+    o.push("mcp_url", jstrv("http://127.0.0.1:${port}/mcp"))
+    o.push("protocol_version", jstrv(MCP_PROTOCOL_VERSION))
+    "${o.finish().encode()}\n"
+}
+
+// Writes <data-dir>/runtime.json (loopback URL + pid; never the API key).
+pub fn mcp_write_runtime(data_dir: str, port: u16) needs { std.sys.Fs, std.sys.Process } {
+    let path = "${data_dir}/runtime.json"
+    let _ = try { std.sys.Fs.write(path, std.bytes.of_str(mcp_runtime_json(port)))?; true } catch { _ => false }
+}
+
+// ---- catalog ----
+
+priv fn mcp_read_ann() -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations { read_only_hint: .Some(true), destructive_hint: .Some(false), idempotent_hint: .Some(true), open_world_hint: .Some(false) }
+}
+
+priv fn mcp_write_ann(destructive: bool, idempotent: bool) -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(destructive), idempotent_hint: .Some(idempotent), open_world_hint: .Some(false) }
+}
+
+priv fn mcp_schedule_fields() -> str {
+    r#""title":{"type":"string","description":"Human-readable schedule title (required on create)."},"enabled":{"type":"boolean","description":"Whether the schedule fires on its timing (default true)."},"category":{"type":"string","description":"Category ID (default general)."},"plugin":{"type":"string","description":"Plugin ID (default shell; built-ins are shell and http)."},"timezone":{"type":"string","description":"IANA timezone name (default UTC)."},"timing":{"type":"object","description":"When to run. Omit for on-demand only; {} matches every minute. Provide either crontab or dimension arrays, not both.","properties":{"crontab":{"type":"string","description":"5-field crontab, e.g. 0 4 * * *."},"years":{"type":"array","items":{"type":"integer"}},"months":{"type":"array","items":{"type":"integer"}},"days":{"type":"array","items":{"type":"integer"}},"weekdays":{"type":"array","items":{"type":"integer"}},"hours":{"type":"array","items":{"type":"integer"}},"minutes":{"type":"array","items":{"type":"integer"}}},"additionalProperties":false},"params":{"type":"object","description":"Plugin parameters. For the shell plugin pass {\"script\":\"echo hello\"}; the HTTP plugin uses method/url/headers/data/timeout/follow_redirects.","additionalProperties":true},"notes":{"type":"string"},"target":{"type":"string"},"algo":{"type":"string"},"multiplex":{"type":"boolean"},"stagger":{"type":"integer"},"catch_up":{"type":"boolean"},"detached":{"type":"boolean"},"queue":{"type":"boolean"},"queue_max":{"type":"integer"},"max_children":{"type":"integer"},"timeout":{"type":"integer","description":"Job timeout in seconds; 0 means none."},"retries":{"type":"integer"},"retry_delay":{"type":"integer"},"chain":{"type":"string","description":"Schedule ID to run after success."},"chain_error":{"type":"string","description":"Schedule ID to run after failure."},"chain_disabled":{"type":"boolean"},"cpu_limit":{"type":"integer"},"cpu_sustain":{"type":"integer"},"memory_limit":{"type":"integer"},"memory_sustain":{"type":"integer"},"log_max_size":{"type":"integer"},"web_hook":{"type":"string"},"notify_success":{"type":"string"},"notify_fail":{"type":"string"}"#
+}
+
+pub fn mcp_tool_names() -> Vec<str> {
+    ["list_schedules".clone(), "get_schedule".clone(), "create_schedule".clone(), "update_schedule".clone(), "delete_schedule".clone(), "run_schedule".clone(), "list_jobs".clone(), "get_job".clone(), "get_job_log".clone(), "abort_job".clone()]
+}
+
+pub fn mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let list_sorts = mcp.Schema.parse(r#"{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"description":"Maximum schedules to return (default 50)."},"offset":{"type":"integer","minimum":0,"description":"Pagination offset (default 0)."}},"additionalProperties":false}"#)?
+    let get_sched = mcp.Schema.parse(r#"{"type":"object","properties":{"id":{"type":"string","description":"Schedule ID (8 hex characters)."}},"required":["id"],"additionalProperties":false}"#)?
+    let create_sched = mcp.Schema.parse("{\"type\":\"object\",\"properties\":{${mcp_schedule_fields()}},\"required\":[\"title\"],\"additionalProperties\":true}")?
+    let update_sched = mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Schedule ID to modify.\"},${mcp_schedule_fields()}},\"required\":[\"id\"],\"additionalProperties\":true}")?
+    let delete_sched = mcp.Schema.parse(r#"{"type":"object","properties":{"id":{"type":"string","description":"Schedule ID to delete."}},"required":["id"],"additionalProperties":false}"#)?
+    let run_sched = mcp.Schema.parse(r#"{"type":"object","properties":{"id":{"type":"string","description":"Schedule ID to run (preferred)."},"title":{"type":"string","description":"Schedule title, used when id is omitted."},"params":{"type":"object","description":"Per-run parameter overrides merged over the saved event params. The shell script parameter cannot be overridden here; use update_schedule to change scripts."}},"additionalProperties":true}"#)?
+    let list_jobs = mcp.Schema.parse(r#"{"type":"object","properties":{"event_id":{"type":"string","description":"Only return completed runs for this schedule ID."},"limit":{"type":"integer","minimum":1,"description":"Maximum jobs to return (default 50)."},"offset":{"type":"integer","minimum":0,"description":"Pagination offset (default 0)."}},"additionalProperties":false}"#)?
+    let get_job = mcp.Schema.parse(r#"{"type":"object","properties":{"id":{"type":"string","description":"Job ID (starts with j)."}},"required":["id"],"additionalProperties":false}"#)?
+    let get_log = mcp.Schema.parse(r#"{"type":"object","properties":{"id":{"type":"string","description":"Job ID whose log to read."},"offset":{"type":"integer","minimum":0,"description":"Byte offset from the start of the log (default 0)."},"limit":{"type":"integer","minimum":1,"maximum":2000000,"description":"Maximum bytes to return (default 65536, max 2000000)."}},"required":["id"],"additionalProperties":false}"#)?
+    let abort_job = mcp.Schema.parse(r#"{"type":"object","properties":{"id":{"type":"string","description":"Active or queued job ID to abort."}},"required":["id"],"additionalProperties":false}"#)?
+    let tools: Vec<mcp.Tool> = [
+        mcp.Tool.new("list_schedules", "List schedules (tasks). Each schedule defines a plugin, params and optional timing. Returns event rows and pagination metadata.", move list_sorts).with_title("List schedules").with_annotations(mcp_read_ann()),
+        mcp.Tool.new("get_schedule", "Get one schedule by ID, including its parameters, timing and active jobs.", move get_sched).with_title("Get schedule").with_annotations(mcp_read_ann()),
+        mcp.Tool.new("create_schedule", "Create a schedule (task). For a shell task pass params.script. Omit timing for on-demand only, or pass timing.crontab / timing dimensions. Returns the new schedule ID.", move create_sched).with_title("Create schedule").with_annotations(mcp_write_ann(false, false)),
+        mcp.Tool.new("update_schedule", "Modify a schedule by ID. Only the fields provided are changed; providing params replaces the whole params object. Use get_schedule first to preserve existing fields.", move update_sched).with_title("Update schedule").with_annotations(mcp_write_ann(true, false)),
+        mcp.Tool.new("delete_schedule", "Delete a schedule by ID. Fails if it still has active jobs.", move delete_sched).with_title("Delete schedule").with_annotations(mcp_write_ann(true, false)),
+        mcp.Tool.new("run_schedule", "Trigger a schedule immediately and return the new job ID(s). Poll get_job for status and get_job_log for output.", move run_sched).with_title("Run schedule").with_annotations(mcp_write_ann(false, false)),
+        mcp.Tool.new("list_jobs", "List recent completed job runs, newest first; optionally filter by schedule ID. Use get_job_log with a job ID to read output.", move list_jobs).with_title("List jobs").with_annotations(mcp_read_ann()),
+        mcp.Tool.new("get_job", "Get the status and details of one job by ID (active, queued or completed). Jobs include status, code, elapsed, timestamps and log size.", move get_job).with_title("Get job").with_annotations(mcp_read_ann()),
+        mcp.Tool.new("get_job_log", "Read a job's log by job ID (active or completed). The log is paged by byte offset and limit; the response returns log, size and offset so you can read more when size exceeds the returned bytes.", move get_log).with_title("Read job log").with_annotations(mcp_read_ann()),
+        mcp.Tool.new("abort_job", "Abort an active job or remove a queued job by ID.", move abort_job).with_title("Abort job").with_annotations(mcp_write_ann(true, false)),
+    ]
+    mcp.Catalog.new(tools: move tools)?
+}
+
+priv fn mcp_new_session() -> mcp.Session fails { mcp.Error } {
+    let cfg = mcp.Session.Config {
+        instructions: .Some(MCP_INSTRUCTIONS.clone()),
+        ..mcp.Session.Config.new("skcheduler", "0.1.0")
+    }
+    mcp.Session.new(move cfg, mcp_catalog()?)?
+}
+
+// ---- tools -> existing REST actions ----
+
+pub fn mcp_tool_action(name: str, args: std.json.Value) -> (str, std.json.Value) {
+    if name == "list_jobs" {
+        let eid = j_str(args.clone(), "event_id", "")
+        if eid.len() > 0 { return ("get_event_history".clone(), j_with(args, "id", jstrv(eid))) }
+        return ("get_history".clone(), args.clone())
+    }
+    if name == "get_job_log" {
+        let limit = std.num.min(j_u64(args.clone(), "limit", MCP_LOG_PAGE_DEFAULT), MCP_LOG_PAGE_MAX)
+        let safe_limit = if limit < 1u64 { 1u64 } else { limit }
+        return ("get_job_log".clone(), j_with(args, "limit", ju64v(safe_limit)))
+    }
+    if name == "list_schedules" { return ("get_schedule".clone(), args.clone()) }
+    if name == "get_schedule" { return ("get_event".clone(), args.clone()) }
+    if name == "create_schedule" { return ("create_event".clone(), args.clone()) }
+    if name == "update_schedule" { return ("update_event".clone(), args.clone()) }
+    if name == "delete_schedule" { return ("delete_event".clone(), args.clone()) }
+    if name == "run_schedule" { return ("run_event".clone(), args.clone()) }
+    if name == "get_job" { return ("get_job_status".clone(), args.clone()) }
+    if name == "abort_job" { return ("abort_job".clone(), args.clone()) }
+    ("__unknown__".clone(), args.clone())
+}
+
+pub fn mcp_result_from_value(value: std.json.Value, is_error: bool) -> mcp.Tool.Result {
+    let obj_opt: Option<mcp.JsonObject> = try { Option.Some(mcp.JsonObject.from_value(value)?) } catch { _ => Option.None }
+    match obj_opt {
+        .Some(obj) => {
+            let text = obj.as_str().to_owned()
+            if is_error {
+                mcp.Tool.Result { content: [mcp.Content.Text { text }], structured: .Some(obj), status: .Error }
+            } else {
+                mcp.Tool.Result { content: [mcp.Content.Text { text }], structured: .Some(obj), status: .Ok }
+            }
+        },
+        .None => mcp.Tool.Result.error(if is_error { "Tool failed and the error was not a JSON object" } else { "Tool result was not a JSON object" }),
+    }
+}
+
+pub fn mcp_execute_tool(store: Shared<Mutex<SharedState>>, caller: ApiKey, name: str, arguments_raw: str) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+    let args = std.json.Value.parse(arguments_raw) ?? .Null
+    let (action, input) = mcp_tool_action(name, args)
+    match dispatch_action(action, input, caller, store) {
+        .Ok(v) => mcp_result_from_value(v, false),
+        .Err(e) => mcp_result_from_value(err_json(e.code, e.description), true),
+    }
+}
+
+// ---- HTTP layer ----
+
+priv fn mcp_json_response(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body).with_content_type("application/json")
+}
+
+priv fn mcp_resp_error(status: u16, code: i32, message: str) -> http.Response {
+    mcp_json_response(status, mcp_error_json(code, message))
+}
+
+priv fn mcp_unauthorized() -> http.Response {
+    mcp_resp_error(401u16, -32001, "Unauthorized: provide a valid skcheduler API key via Authorization: Bearer or X-API-Key").with_header("WWW-Authenticate", "Bearer realm=\"skcheduler\"")
+}
+
+priv fn mcp_session_reply(mut sess: mcp.Session) -> http.Response {
+    let outs = sess.take_outbound()
+    if outs.len() == 0u64 { return mcp_resp_error(500u16, -32603, "No MCP response was generated") }
+    let raw_text = std.bytes.to_str(outs[0].bytes.view_of()) ?? ""
+    let text = mcp_only_latest_versions(raw_text)
+    let status = mcp_status_for_body(text)
+    mcp_json_response(status, move text)
+}
+
+pub fn mcp_handle(req: http.Request, store: Shared<Mutex<SharedState>>) -> http.Response needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+    // Origin validation (DNS rebinding protection).
+    let origin: str = req.header("Origin") ?? ""
+    if origin.len() > 0 && !mcp_origin_allowed(origin) {
+        return mcp_resp_error(403u16, -32000, "Forbidden origin")
+    }
+
+    // API key auth: Authorization: Bearer (preferred) or X-API-Key. Query keys are not accepted.
+    let bearer: str = req.bearer() ?? ""
+    let xkey: str = req.header("X-API-Key") ?? ""
+    let key: str = if bearer.len() > 0 { bearer } else { xkey }
+    let caller_opt = lookup_caller(store, key)
+    let caller = match caller_opt {
+        .Some(k) => k,
+        .None => return mcp_unauthorized(),
+    }
+
+    // Simple fixed-window limiter per daemon.
+    let now = now_ms()
+    let allowed = Shared.with_mutex(store, |mut s: SharedState| -> bool {
+        let (w, c, ok) = mcp_rate_step(now, s.mcp_window_ms, s.mcp_count, MCP_RATE_LIMIT)
+        s.mcp_window_ms = w
+        s.mcp_count = c
+        ok
+    })
+    if !allowed {
+        return mcp_resp_error(429u16, -32000, "Rate limit exceeded").with_header("Retry-After", "60")
+    }
+
+    let body_text = std.bytes.to_str(req.body_bytes()) ?? ""
+    let parsed: std.json.Value = if body_text.len() > 0 { std.json.Value.parse(body_text) ?? .Null } else { .Null }
+
+    // Invalid JSON, batches and non-object JSON-RPC frames are left to the MCP package for
+    // proper JSON-RPC parse/invalid-request errors.
+    if !parsed.is_object() {
+        let sess = try { mcp_new_session()? } catch { _ => return mcp_resp_error(500u16, -32603, "Failed to initialize MCP session") }
+        let _ = sess.feed(req.body_bytes())
+        return mcp_session_reply(mut sess)
+    }
+
+    let method = j_str(parsed.clone(), "method", "")
+    if method.len() == 0 {
+        let sess = try { mcp_new_session()? } catch { _ => return mcp_resp_error(500u16, -32603, "Failed to initialize MCP session") }
+        let _ = sess.feed(req.body_bytes())
+        return mcp_session_reply(mut sess)
+    }
+
+    // Notifications (no id) are accepted; this revision defines no client-to-server HTTP
+    // notifications, so there is nothing to dispatch.
+    if !j_has(parsed.clone(), "id") {
+        return http.Response.empty(202u16)
+    }
+
+    // Every modern request must carry _meta with protocolVersion + clientCapabilities.
+    let params_v = j_owned(parsed.clone(), "params", .Null)
+    if !params_v.is_object() {
+        return mcp_resp_error(400u16, -32602, "Missing or invalid params object (including params._meta)")
+    }
+    let meta_v = j_owned(params_v.clone(), "_meta", .Null)
+    if !meta_v.is_object() || !j_has(meta_v.clone(), "io.modelcontextprotocol/protocolVersion") {
+        return mcp_resp_error(400u16, -32602, "Missing params._meta[\"io.modelcontextprotocol/protocolVersion\"]")
+    }
+    let meta_ver_owned = j_owned(meta_v.clone(), "io.modelcontextprotocol/protocolVersion", .Null)
+    let meta_version: str = match meta_ver_owned {
+        .Str { value } => value.clone(),
+        _ => return mcp_resp_error(400u16, -32602, "params._meta[\"io.modelcontextprotocol/protocolVersion\"] must be a string"),
+    }
+    let tool_name = if method == "tools/call" { j_str(params_v.clone(), "name", "") } else { "" }
+    let header_version: str = req.header("MCP-Protocol-Version") ?? ""
+    let header_method: str = req.header("Mcp-Method") ?? ""
+    let header_name: str = req.header("Mcp-Name") ?? ""
+    let mirror_err = mcp_mirror_error(method, tool_name, meta_version, header_version, header_method, header_name)
+    if mirror_err.len() > 0 {
+        return mcp_resp_error(400u16, -32020, mirror_err)
+    }
+
+    // A fresh Session per request keeps the HTTP endpoint stateless.
+    let sess = try { mcp_new_session()? } catch { _ => return mcp_resp_error(500u16, -32603, "Failed to initialize MCP session") }
+    let ev = sess.feed(req.body_bytes())
+    match move ev {
+        .Some(.CallTool(call)) => {
+            let result = mcp_execute_tool(store, caller.clone(), call.name.clone(), call.arguments_raw.clone())
+            let _ = sess.reply_tool(call.id, move result)
+        },
+        _ => (),
+    }
+    mcp_session_reply(mut sess)
+}
+
+test "mcp origin accepts only loopback origins" {
+    assert mcp_origin_allowed("http://localhost")
+    assert mcp_origin_allowed("http://localhost:6274")
+    assert mcp_origin_allowed("http://127.0.0.1:3013")
+    assert mcp_origin_allowed("https://127.0.0.1:8443")
+    assert mcp_origin_allowed("http://[::1]:3013")
+    assert !mcp_origin_allowed("https://evil.example")
+    assert !mcp_origin_allowed("http://localhost.evil.example")
+    assert !mcp_origin_allowed("http://127.0.0.1:3013/path")
+    assert !mcp_origin_allowed("null")
+}
+
+test "mcp mirror header validation catches missing and mismatched mirrors" {
+    assert mcp_mirror_error("tools/list", "", "2026-07-28", "2026-07-28", "tools/list", "") == ""
+    assert mcp_mirror_error("tools/call", "get_job", "2026-07-28", "2026-07-28", "tools/call", "get_job") == ""
+    assert mcp_mirror_error("tools/list", "", "2026-07-28", "", "tools/list", "").contains("Missing MCP-Protocol-Version")
+    assert mcp_mirror_error("tools/list", "", "2026-07-28", "2025-11-25", "tools/list", "").contains("does not match")
+    assert mcp_mirror_error("tools/list", "", "2026-07-28", "2026-07-28", "", "").contains("Missing Mcp-Method")
+    assert mcp_mirror_error("tools/list", "", "2026-07-28", "2026-07-28", "tools/call", "").contains("does not match")
+    assert mcp_mirror_error("tools/call", "get_job", "2026-07-28", "2026-07-28", "tools/call", "").contains("Missing Mcp-Name")
+    assert mcp_mirror_error("tools/call", "get_job", "2026-07-28", "2026-07-28", "tools/call", "get_schedule").contains("does not match")
+}
+
+test "mcp fixed-window rate limiter resets and enforces the limit" {
+    let (w1, c1, ok1) = mcp_rate_step(1_000u64, 0u64, 0u64, 2u64)
+    assert ok1 && w1 == 1_000u64 && c1 == 1u64
+    let (w2, c2, ok2) = mcp_rate_step(2_000u64, w1, c1, 2u64)
+    assert ok2 && w2 == 1_000u64 && c2 == 2u64
+    let (w3, c3, ok3) = mcp_rate_step(3_000u64, w2, c2, 2u64)
+    assert !ok3 && w3 == 1_000u64 && c3 == 2u64
+    let (w4, c4, ok4) = mcp_rate_step(61_000u64, w3, c3, 2u64)
+    assert ok4 && w4 == 61_000u64 && c4 == 1u64
+}
+
+test "mcp responses advertise only the 2026-07-28 protocol version" {
+    let sess = mcp_new_session()?
+    let req = r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let _ = sess.feed(req)
+    let outs = sess.take_outbound()
+    let raw = std.bytes.to_str(outs[0].bytes.view_of()) ?? ""
+    let fixed = mcp_only_latest_versions(raw)
+    let v = std.json.Value.parse(fixed) ?? .Null
+    let res = j_owned(v, "result", .Null)
+    let sv = j_owned(res, "supportedVersions", .Null)
+    assert sv.len() == 1u64
+    match sv.at_view(0) {
+        .Some(x) => assert x.as_str() == .Some("2026-07-28"),
+        .None => assert false,
+    }
+    let bad = mcp_only_latest_versions(r#"{"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28","2025-11-25","2025-06-18"],"requested":"1900-01-01"}}}"#)
+    assert bad.contains("\"supported\":[\"2026-07-28\"]")
+    assert !bad.contains("2025-11-25")
+}
+
+test "mcp response status mapping follows 2026-07-28 transport rules" {
+    assert mcp_status_for_body(r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete"}}"#) == 200u16
+    assert mcp_status_for_body(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#) == 404u16
+    assert mcp_status_for_body(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params"}}"#) == 400u16
+    assert mcp_status_for_body(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"Unsupported protocol version"}}"#) == 400u16
+    assert mcp_status_for_body("not json") == 200u16
+}
+
+test "mcp tool catalog order, schemas and annotations" {
+    let cat = mcp_catalog()?
+    let tools = cat.tools()
+    assert tools.len() == 10u64
+    let names = mcp_tool_names()
+    for i in 0..names.len() {
+        assert tools[i].name == names[i]
+        assert tools[i].input_schema.as_str().byte(0) == 123u8
+        assert tools[i].annotations is .Some(_)
+    }
+    let del = tools[4]
+    assert del.annotations is .Some(a) && a.destructive_hint == .Some(true)
+    let list = tools[0]
+    assert list.annotations is .Some(a) && a.read_only_hint == .Some(true)
+}
+
+test "mcp session produces modern envelopes and response-type tool results" {
+    let sess = mcp_new_session()?
+    let discover = r#"{"jsonrpc":"2.0","id":"d1","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let _ = sess.feed(discover)
+    let outs = sess.take_outbound()
+    assert outs.len() == 1u64
+    let dtext = std.bytes.to_str(outs[0].bytes.view_of()) ?? ""
+    let dv = std.json.Value.parse(dtext) ?? .Null
+    let dres = j_owned(dv, "result", .Null)
+    assert j_str(dres.clone(), "resultType", "") == "complete"
+    assert j_str(j_owned(dres.clone(), "_meta", .Null), "io.modelcontextprotocol/serverInfo", "") == ""
+    let info = j_owned(j_owned(dres.clone(), "_meta", .Null), "io.modelcontextprotocol/serverInfo", .Null)
+    assert j_str(info, "name", "") == "skcheduler"
+    assert j_has(dres.clone(), "capabilities")
+
+    let list_req = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let _ = sess.feed(list_req)
+    let outs2 = sess.take_outbound()
+    assert outs2.len() == 1u64
+    let ltext = std.bytes.to_str(outs2[0].bytes.view_of()) ?? ""
+    let lv = std.json.Value.parse(ltext) ?? .Null
+    let lres = j_owned(lv, "result", .Null)
+    let ltools = j_owned(lres, "tools", .Null)
+    assert ltools.len() == 10u64
+
+    let call_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_job","arguments":{"id":"nope"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let ev = sess.feed(call_req)
+    match move ev {
+        .Some(.CallTool(call)) => {
+            let res = mcp_result_from_value(err_json("no_such_job", "Job not found"), true)
+            let _ = sess.reply_tool(call.id, move res)
+        },
+        _ => assert false,
+    }
+    let outs3 = sess.take_outbound()
+    assert outs3.len() == 1u64
+    let ctext = std.bytes.to_str(outs3[0].bytes.view_of()) ?? ""
+    let cv = std.json.Value.parse(ctext) ?? .Null
+    let cres = j_owned(cv, "result", .Null)
+    assert j_str(cres.clone(), "resultType", "") == "complete"
+    let err_flag = j_owned(cres.clone(), "isError", .Bool { value: false })
+    assert err_flag is .Bool { value: true }
+    let sc = j_owned(cres.clone(), "structuredContent", .Null)
+    assert j_str(sc, "code", "") == "no_such_job"
+}
+
+test "mcp unknown tool is an invalid-params protocol error" {
+    let sess = mcp_new_session()?
+    let req = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let _ = sess.feed(req)
+    let outs = sess.take_outbound()
+    let text = std.bytes.to_str(outs[0].bytes.view_of()) ?? ""
+    assert mcp_status_for_body(text) == 400u16
+    let v = std.json.Value.parse(text) ?? .Null
+    let err = j_owned(v, "error", .Null)
+    assert j_i64(err, "code", 0) == -32602
+}
+
+test "mcp runtime descriptor carries loopback URLs but never a key" {
+    provide { std.sys.Host } {
+        let text = mcp_runtime_json(3013u16)
+        let v = std.json.Value.parse(text.clone()) ?? .Null
+        assert j_str(v.clone(), "mcp_url", "") == "http://127.0.0.1:3013/mcp"
+        assert j_str(v.clone(), "api_url", "") == "http://127.0.0.1:3013"
+        assert j_str(v.clone(), "protocol_version", "") == "2026-07-28"
+        assert j_u64(v.clone(), "port", 0) == 3013u64
+        assert !text.contains("key")
+    }
+}

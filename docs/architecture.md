@@ -25,6 +25,7 @@ Data dir default: `$XDG_DATA_HOME/skcheduler` or `~/.local/share/skcheduler`, mo
 - `skcheduler.db` — SQLite database via `sql.sqlite`, table `records(ns TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(ns, id))` and `meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)`. Namespaces: `event`, `category`, `plugin`, `api_key`, `activity`, `history` (completed jobs), `queue`, `active` (running jobs, for crash cleanup), `setting`.
 - `logs/jobs/<job_id>.log` — job logs, created at job launch.
 - `ui.key` — desktop/API admin key, mode 0600.
+- `runtime.json` — written by the daemon on start: `{version, pid, port, api_url, mcp_url, protocol_version}` (never the API key), so clients can find the launcher-selected port.
 
 Launch-time recovery: jobs left in `active` from a previous process are completed as failed (`code: 999`, "interrupted by scheduler shutdown") and moved to history; if attached to a queued retry/catch-up item, normal retry/catch-up rules apply.
 
@@ -147,6 +148,18 @@ Additional local API used by the desktop UI (same auth and error shape):
 
 API key object: `{key, title, description, enabled, privileges:{admin:bool, create_events, edit_events, delete_events, run_events, abort_events, state_update, job_read_only}, created, username:"admin"}`. Admin key has admin true; checks accept admin for all privileges. Cronicle seed admin key printed to `ui.key`.
 
+## Local MCP endpoint
+
+The same loopback daemon that serves the REST API also serves a local MCP server for agents (not an xyOps feature). Implemented with Blood's `pkg/mcp` core plus a thin HTTP transport.
+
+- Endpoint: `POST http://127.0.0.1:<port>/mcp`. `GET`/`DELETE` return `405`.
+- Protocol: **MCP 2026-07-28** — stateless Streamable HTTP, per-request `_meta`, `server/discover`, no sessions/SSE, JSON responses. Handshake-era versions (`2025-06-18` / `2025-11-25`) are not supported over HTTP.
+- Auth: same skcheduler API keys — `Authorization: Bearer <key>` (preferred) or `X-API-Key`. `ui.key` is the admin key. Existing action handlers enforce API key privileges. Missing/invalid key -> `401`.
+- Security: loopback only; `Origin`, if present, must be a loopback origin (`localhost`/`127.0.0.1`/`[::1]`) else `403`. No CORS. Rate limit 300 requests/minute per daemon -> `429`. Only schedule/job/log tools are exposed; settings, API keys, plugins and categories are not.
+- Discovery: `runtime.json` (above) carries `mcp_url` and `protocol_version`. Launcher picks 3012–3023 (default `3012`).
+- Tools (10): schedules (tasks/events) — `list_schedules`, `get_schedule`, `create_schedule`, `update_schedule`, `delete_schedule`, `run_schedule`; jobs (runs) — `list_jobs`, `get_job`, `get_job_log`, `abort_job`. Shell scripts go in `params.script`; timing accepts Cronicle timing dimensions or `{"crontab":"..."}`. `get_job_log` supports `offset`/`limit` paging (default 64 KiB page, max 2 MB).
+- Errors: validation/business failures are MCP tool results with `isError: true`; protocol failures use JSON-RPC errors. HTTP status mapping: `401` auth, `403` origin, `400` with `-32020` header mismatch / `-32022` unsupported version / `-32602` invalid params, `404` with `-32601` unknown method, `429` rate limit, `202` notifications, `200` tool results (including `isError`). `405` for `GET`/`DELETE`.
+
 ## Desktop UI (minimum contract)
 
 Single native window, dark theme, sidebar: Dashboard, Schedule, Jobs, Categories, Plugins, Activity, API Keys, Settings. Header shows scheduler on/off toggle and connection status.
@@ -166,7 +179,7 @@ UI must still build/run if daemon is down: show connection error and a Retry but
 
 ## Test contract
 
-`tests/e2e.py` (stdlib only): starts `build/skchedulerd` with a temp data dir and free port plus known `--admin-key`, exercises public API over HTTP, runs shell scripts from temp dir, asserts the features listed in its own docstring. It must not depend on Blood internals and must leave no processes behind.
+`tests/e2e.py` (stdlib only): starts `build/skchedulerd` with a temp data dir and free port plus known `--admin-key`, exercises public API over HTTP, runs shell scripts from temp dir, asserts the features listed in its own docstring; its MCP scenario uses stdlib only. It must not depend on Blood internals and must leave no processes behind. `tests/mcp_sdk_check.py` exercises the endpoint with the official MCP Python SDK 2.4.1 over Streamable HTTP: `uv tool run --from uv==0.14.0 uv run --python 3.15.3 --with mcp==2.4.1 tests/mcp_sdk_check.py` (the `uv tool run` form is intentional; system `uv` is old).
 
 ## Implementation notes (v0.1.0)
 
@@ -174,5 +187,5 @@ UI must still build/run if daemon is down: show connection error and a Retry but
 - Pending jobs are admitted on each tick in FIFO order: start if capacity allows, queue when the event has `queue`/`catch_up` (or was already queued) and `queue_max` permits, otherwise record a failed `999` launch. Retries go back to pending with `next_attempt_at`.
 - Resource limits sample `/proc/<pid>/stat` and `/proc/<pid>/statm` every 500 ms for the direct plugin process. CPU is percent of one core; memory is resident bytes. Sustain windows are honoured. Grandchildren are killed on abort/timeout via the child process group, but their CPU/RAM is not yet summed.
 - Webhooks and SMTP use `curl` as a subprocess (bounded with `--max-time`), so the daemon needs no TLS stack of its own. The HTTP Request plugin is a generated POSIX shell helper using `curl`, invoked as the executable for `builtin:http`.
-- The desktop reads `<data-dir>/ui.key` and the API base URL; the bundle launcher (`bin/skcheduler` in `dist/`) auto-starts/reuses `skchedulerd` on a free loopback port 3012–3023 and stops a daemon it started when the window exits. A daemon started separately is reused and left running.
+- The daemon writes `<data-dir>/runtime.json` on start (`version`, `pid`, `port`, `api_url`, `mcp_url`, `protocol_version`; no API key). The desktop reads `<data-dir>/ui.key` and the API base URL; the bundle launcher (`bin/skcheduler` in `dist/`) auto-starts/reuses `skchedulerd` on a free loopback port 3012–3023 and stops a daemon it started when the window exits. A daemon started separately is reused and left running.
 - All domain validation, timezone checks and SQLite writes happen inside the daemon process. SQLite uses WAL, `trusted: true` for the local data file, and the record store schema above. History is trimmed using `list_row_max`; records older than `job_data_expire_days` are removed at startup.
