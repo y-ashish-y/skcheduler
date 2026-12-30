@@ -2,7 +2,7 @@
 
 # skcheduler
 
-A Linux desktop task scheduler written in [Blood](https://blood-lang.org) that runs timed and on-demand shell scripts and HTTP requests, with a native desktop UI and a local REST/MCP API.
+A Linux desktop task scheduler written in [Blood](https://blood-lang.org) that runs timed and on-demand shell scripts and HTTP requests, with a native GPU UI and a local REST/MCP API.
 
 [![Latest release](https://img.shields.io/github/v/release/y-ashish-y/skcheduler)](https://github.com/y-ashish-y/skcheduler/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
