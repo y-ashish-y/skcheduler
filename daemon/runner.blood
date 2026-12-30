@@ -148,7 +148,7 @@ pub fn build_job_env(job: Job, plugin: Plugin, command: str) -> Vec<str> needs {
         let (k, v) = pair
         overrides.push((k.clone(), v.clone()))
     }
-    overrides.push(("CRONICLE".clone(), "0.1.0".clone()))
+    overrides.push(("CRONICLE".clone(), "0.1.1".clone()))
     overrides.push(("JOB_ID".clone(), job.id.clone()))
     overrides.push(("JOB_EVENT".clone(), job.event.clone()))
     overrides.push(("JOB_EVENT_TITLE".clone(), job.event_title.clone()))

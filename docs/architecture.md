@@ -100,7 +100,7 @@ The daemon spawns the executable directly with `std.sys.spawn_io` and pipes one 
 
 `{"id","hostname","command","event","now","log_file","params"}`
 
-plus event fields (`catch_up`, `timeout`, `chain`, `chain_error`, etc.). Environment = current env + uppercase params (`key` -> `KEY`, non-alphanumeric -> `_`) + `CRONICLE=0.1.0`, `JOB_ID`, `JOB_EVENT`, `JOB_EVENT_TITLE`, `JOB_PLUGIN`, `JOB_PLUGIN_TITLE`, `JOB_CATEGORY`, `JOB_CATEGORY_TITLE`, `JOB_HOSTNAME`, `JOB_COMMAND`, `JOB_NOW`, `JOB_LOG`, `JOB_TIME_START`, `JOB_SOURCE`, `JOB_TIMEOUT`, `JOB_RETRIES`, `JOB_RETRY_DELAY`, `JOB_CATCH_UP`, `JOB_DETACHED`, `JOB_MULTIPLEX`, `JOB_CHAIN`, `JOB_CHAIN_ERROR`, `JOB_WEB_HOOK`, `JOB_NOTES`, `JOB_NOTIFY_SUCCESS`, `JOB_NOTIFY_FAIL`, `JOB_CPU_LIMIT`, `JOB_CPU_SUSTAIN`, `JOB_MEMORY_LIMIT`, `JOB_MEMORY_SUSTAIN`, `JOB_TIMEZONE`, and `JOB_STAGGER`.
+plus event fields (`catch_up`, `timeout`, `chain`, `chain_error`, etc.). Environment = current env + uppercase params (`key` -> `KEY`, non-alphanumeric -> `_`) + `CRONICLE=0.1.1`, `JOB_ID`, `JOB_EVENT`, `JOB_EVENT_TITLE`, `JOB_PLUGIN`, `JOB_PLUGIN_TITLE`, `JOB_CATEGORY`, `JOB_CATEGORY_TITLE`, `JOB_HOSTNAME`, `JOB_COMMAND`, `JOB_NOW`, `JOB_LOG`, `JOB_TIME_START`, `JOB_SOURCE`, `JOB_TIMEOUT`, `JOB_RETRIES`, `JOB_RETRY_DELAY`, `JOB_CATCH_UP`, `JOB_DETACHED`, `JOB_MULTIPLEX`, `JOB_CHAIN`, `JOB_CHAIN_ERROR`, `JOB_WEB_HOOK`, `JOB_NOTES`, `JOB_NOTIFY_SUCCESS`, `JOB_NOTIFY_FAIL`, `JOB_CPU_LIMIT`, `JOB_CPU_SUSTAIN`, `JOB_MEMORY_LIMIT`, `JOB_MEMORY_SUSTAIN`, `JOB_TIMEZONE`, and `JOB_STAGGER`.
 
 Stdout: newline-delimited JSON objects update the job: `{"progress":0.5}`; `{"perf":{...} | "a=1&..."}`; `{"chain":"<event id>"}`, `{"chain_error":"..."}`; `{"complete":1,"code":0,"description":"Success!"}` marks completion. Non-JSON stdout/stderr lines are appended to the log. After `complete`, the daemon stops accepting updates; the process is allowed a short grace period, then killed if still alive. If the process exits without a `complete` line, exit code 0 means success; non-zero means failure with the exit code and stderr tail. Shell plugin: param `script` (string), run with `/bin/sh -c` in cwd, exit code determines completion; forwards stdout/stderr to log. HTTP plugin: method/url/headers/data/timeout/follow_redirects (HTTP errors = non-zero). A lightweight native HTTP helper handles it; if unavailable, fail clearly.
 
@@ -133,7 +133,7 @@ Response conventions:
 - `update_jobs` -> selectors top-level (event/category/plugin/id, empty = all active), `updates` object validated like update_job; returns `{code:0, count}`.
 - `abort_job` -> `{code:0}`; `id` required.
 - `get_master_state` -> `{code:0, state:{enabled:1|0}}`; `update_master_state` requires `enabled` 0/1 -> `{code:0}`; persisted in the `settings` records namespace (`scheduler_enabled`).
-- `status` -> `{code:0, version:"0.1.0", hostname, ip:"127.0.0.1", pid, time, uptime, tick_age, cpu, mem}`.
+- `status` -> `{code:0, version:"0.1.1", hostname, ip:"127.0.0.1", pid, time, uptime, tick_age, cpu, mem}`.
 
 Additional local API used by the desktop UI (same auth and error shape):
 - Categories: `get_categories` -> `{code:0, rows:[Category...]}`; `create_category` (requires title; returns `{code:0, id}`), `update_category` (id + fields), `delete_category` (fails `category_in_use` if events or defaults reference it; `general` cannot be deleted).
@@ -185,7 +185,7 @@ UI must still build/run if daemon is down: show connection error and a Retry but
 
 `tests/e2e.py` (stdlib only): starts `build/skchedulerd` with a temp data dir and free port plus known `--admin-key`, exercises public API over HTTP, runs shell scripts from temp dir, asserts the features listed in its own docstring; scenario 15 probes the MCP transport/protocol with stdlib HTTP (including `script_path` create/update and file errors), and scenario 16 runs `build/mcp-check --url ... --key ...` (Blood `pkg/mcp/http.Client`) against the live endpoint. It must leave no processes behind. Build `build/mcp-check` with `./scripts/blood-ui.sh build skcheduler.mcpcheck.main -o build/mcp-check` or `./scripts/build-linux.sh` before running the suite. Desktop tests cover the Choose File picker flow (open via button, path navigation, folder browsing, file load, error handling) headlessly with a temp dir.
 
-## Implementation notes (v0.1.0)
+## Implementation notes (v0.1.1)
 
 - `skchedulerd` is single-threaded around `http.serve_with(..., tick_ms: 100)`: the HTTP API and the tick both run on the server reactor. Shared JSON state lives in one `Shared<Mutex<SharedState>>`. Linear `IoChild` handles live in a tick-owned `Vec.new_linear<Active>()` in `main.blood` and never inside the mutex state. Helpers are split across `daemon/state.blood`, `daemon/storage.blood`, `daemon/engine.blood`, `daemon/runner.blood`, `daemon/supervisor.blood` and `daemon/api.blood`.
 - Pending jobs are admitted on each tick in FIFO order: start if capacity allows, queue when the event has `queue`/`catch_up` (or was already queued) and `queue_max` permits, otherwise record a failed `999` launch. Retries go back to pending with `next_attempt_at`.
