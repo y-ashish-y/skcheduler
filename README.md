@@ -12,7 +12,7 @@ Status: **v0.1.0**, Linux. Feature-by-feature status and known limitations are i
 - **Plugins:** Cronicle JSON stdin/stdout protocol, progress, performance metrics, `JOB_*`/`CRONICLE` environment, built-in Shell and HTTP Request plugins, custom executables with parameters.
 - **Operations:** dashboard, job history and event stats, live logs, activity log, categories, plugins, API keys, settings, scheduler on/off.
 - **Automation:** all documented Cronicle `/api/app/*/v1` calls on loopback, plus local admin endpoints used by the UI and `tests/e2e.py`, and a local MCP endpoint for agents.
-- **Desktop UI:** native Blood `ui` app (no webview) with a layered dark design system, vector icons, grouped sidebar, keyboard shortcuts (`R` refresh, `N` new schedule), and Dashboard, Schedule, Event editor (including a **Choose File** picker that loads shell scripts from local files), Jobs, Event Stats, Categories, Plugins, Activity, API Keys, Settings and an **MCP** setup screen below Settings with ready-to-paste Claude Code, Codex CLI, OpenCode and generic client configs.
+- **Desktop UI:** native Blood `ui` app (no webview) with a layered dark design system, vector icons, the **Cron Prompt** brand mark painted natively in the sidebar, grouped sidebar, keyboard shortcuts (`R` refresh, `N` new schedule), and Dashboard, Schedule, Event editor (including a **Choose File** picker that loads shell scripts from local files), Jobs, Event Stats, Categories, Plugins, Activity, API Keys, Settings and an **MCP** setup screen below Settings with ready-to-paste Claude Code, Codex CLI, OpenCode and generic client configs.
 
 Not included: multi-server clusters, server groups/failover/discovery, user login/roles, external storage engines, and every xyOps feature. See [docs/parity.md](docs/parity.md) for partial items.
 
@@ -25,6 +25,8 @@ Not included: multi-server clusters, server groups/failover/discovery, user logi
 | `core/` | pure-Blood domain model, Cronicle timing evaluator, timezone/cursor helpers |
 
 `skchedulerd` keeps configuration in SQLite and job logs on disk under `$XDG_DATA_HOME/skcheduler` (default `~/.local/share/skcheduler`). The REST API listens only on `127.0.0.1`. Loopback API keys are generated into `<data-dir>/ui.key` (mode 0600).
+
+Brand assets live in `assets/brand/`: `app-icon.svg` (64px squircle, installed by the Linux bundle as `skcheduler.svg`), `sidebar-mark.svg` (32px source grid for the native sidebar mark in `desktop/style.blood`) and `tray-icon.svg` (24px `currentColor` glyph for a future tray host).
 
 See [docs/architecture.md](docs/architecture.md) for data formats, the API contract and job lifecycle.
 

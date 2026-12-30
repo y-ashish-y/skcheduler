@@ -77,7 +77,7 @@ exec "$here/bin/skchedulerd.bin" "$@"
 WRAPPER
 chmod +x "$out/bin/skcheduler" "$out/bin/skchedulerd"
 cp packaging/skcheduler.desktop "$out/skcheduler.desktop"
-cp packaging/skcheduler.svg "$out/skcheduler.svg"
+cp assets/brand/app-icon.svg "$out/skcheduler.svg"
 cp packaging/install-linux.sh "$out/install.sh"
 chmod +x "$out/install.sh"
 ( cd dist && tar -czf "$name.tar.gz" "$name" )

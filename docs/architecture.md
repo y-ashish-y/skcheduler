@@ -175,6 +175,7 @@ Single native window, dark theme, sidebar: Dashboard, Schedule, Jobs, Categories
 - API Keys: list + create (shows key once or in list) / toggle / delete.
 - Settings: scheduler, SMTP, webhook, base URL, max jobs, retention.
 - MCP (sidebar, below Settings): endpoint URL (`<api-base>/mcp`), protocol 2026-07-28, auth header, API key with hide/show toggle, discovery file path, and setup configs for Claude Code (`.mcp.json`), Codex CLI (`config.toml`), OpenCode (`opencode.json`, `mcp.servers` remote entry with `oauth: false`) and any other Streamable HTTP MCP client.
+- Brand: the sidebar header paints the **Cron Prompt** mark natively from `assets/brand/sidebar-mark.svg`'s 32-unit grid (`brand_mark`/`brand_paint` in `desktop/style.blood`: 270° gradient arc from 3 to 12 o'clock, trigger dot at 1:30, rounded terminal chevron). `assets/brand/app-icon.svg` is the 64px full-color icon and is copied into the Linux bundle as `skcheduler.svg` for the desktop entry/icon theme; `assets/brand/tray-icon.svg` is the 24px monochrome `currentColor` glyph (the Blood `ui` host has no tray surface yet).
 - Use no xyOps features or branding. Keep errors visible (toast/banner).
 
 UI must still build/run if daemon is down: show connection error and a Retry button; do not trap.

@@ -459,17 +459,76 @@ fn icon(mut v: ui.View<Msg>, key: str, kind: Icon, size: f32, ink: ui.Color) {
     v.canvas_static(key, ui.Size { w: size, h: size }, |mut c| { icon_paint(mut c, kind, size, ink) })
 }
 
-// ---- brand mark & pulsing status dot ----
+// ---- brand mark (painted from sidebar-mark.svg's 32-unit grid) ----
+
+// Position in the SVG's diagonal arc gradient (25,25) -> (7,7), evaluated on the
+// r=8 orbit: t = 0.5 - (2/9)(cos a + sin a), clamped to the gradient stops.
+fn brand_arc_t(a: f32) -> f32 {
+    std.num.clamp<f32>(0.5 - (2.0 / 9.0) * (std.f32.cos(a) + std.f32.sin(a)), 0.0, 1.0)
+}
+
+fn brand_arc_ink(a: f32) -> ui.Color {
+    ui.Color.mix_srgb(ui.Color.from_rgb(0x5E6AD2u32, 1.0), ui.Color.from_rgb(0x818CF8u32, 1.0), brand_arc_t(a))
+}
+
+fn brand_disc(mut c: ui.canvas.Ctx, center: ui.canvas.Pt, diameter: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: diameter, ink, caps: ui.CAP_ROUND }
+    c.line(center, ui.canvas.Pt.new(center.x + 0.01, center.y), st)
+}
+
+// Paints the sidebar mark in a 32-unit grid scaled to `size`: 270-degree arc from
+// 3 o'clock clockwise to 12 with a 32-slice indigo->periwinkle gradient, round caps,
+// trigger dot at 1:30 on the same orbit, and the > chevron nudged right.
+fn brand_paint(mut c: ui.canvas.Ctx, size: f32) {
+    let k: f32 = size / 32.0
+    let center = ui.canvas.Pt.new(16.0 * k, 16.0 * k)
+    let radius: f32 = 8.0 * k
+    let stroke_w: f32 = 2.4 * k
+    let sweep: f32 = 4.71238898
+    let slices: u64 = 32u64
+    let overlap: f32 = 0.015
+    for i in 0..slices {
+        let f0: f32 = i.to_f32() / slices.to_f32()
+        let f1: f32 = (i + 1u64).to_f32() / slices.to_f32()
+        let s0: f32 = std.num.clamp<f32>(f0 - overlap, 0.0, 1.0)
+        let s1: f32 = std.num.clamp<f32>(f1 + overlap, 0.0, 1.0)
+        let ink = brand_arc_ink(sweep * (f0 + f1) * 0.5)
+        let st = ui.canvas.StrokeStyle { width: stroke_w, ink, s0, s1, caps: 0u32 }
+        c.arc(center, radius, 0.0, sweep, st)
+    }
+    let cap_a = ui.canvas.Pt.new(24.0 * k, 16.0 * k)
+    let cap_b = ui.canvas.Pt.new(16.0 * k, 8.0 * k)
+    brand_disc(mut c, cap_a, stroke_w, brand_arc_ink(0.0))
+    brand_disc(mut c, cap_b, stroke_w, brand_arc_ink(sweep))
+    let diag: f32 = 0.70710678
+    let dot = ui.canvas.Pt.new((16.0 + 8.0 * diag) * k, (16.0 - 8.0 * diag) * k)
+    brand_disc(mut c, dot, 3.6 * k, ui.Color.from_rgb(0xA5B4FCu32, 1.0))
+    let st = ui.canvas.StrokeStyle {
+        width: stroke_w
+        ink: ui.Color.from_rgb(0xF3F4F6u32, 1.0)
+        caps: ui.CAP_ROUND
+    }
+    let top = ui.canvas.Pt.new(14.0 * k, 12.5 * k)
+    let apex = ui.canvas.Pt.new(19.0 * k, 16.0 * k)
+    let bottom = ui.canvas.Pt.new(14.0 * k, 19.5 * k)
+    c.line(top, apex, st)
+    c.line(apex, bottom, st)
+}
 
 fn brand_mark(mut v: ui.View<Msg>) {
     let st = v.style(ui.Style {
-        gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x7480F0u32, 1.0), to: ui.Color.from_rgb(0x4E5AC6u32, 1.0), vertical: true, rim_alpha: 0.25 })
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.from_rgb(0x181B22u32, 1.0)
+            to: ui.Color.from_rgb(0x0D0F13u32, 1.0)
+            vertical: true
+            rim_alpha: 0.0
+        })
         border_w: 1.0
-        border: .Some(c_white(0.18))
-        radius: 8.0
+        border: .Some(c_white(0.09))
+        radius: 6.0
     })
     v.row("brand_mark", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }, |mut v| {
-        icon(mut v, "glyph", Icon.Clock, 17.0, c_white(1.0))
+        v.canvas_static("art", ui.Size { w: 28.0, h: 28.0 }, |mut c| { brand_paint(mut c, 28.0) })
     })
 }
 

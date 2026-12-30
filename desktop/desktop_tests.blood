@@ -383,3 +383,24 @@ test "MCP sidebar screen renders client setup and toggles API key" {
         let _ = w2.step_with(app, mut sh, ui.OutlineText {}, draw)
     }
 }
+
+test "brand mark paints the cron prompt within canvas budgets" {
+    // Arc gradient: exactly 0.5 - (2/9)(cos a + sin a), so 3 o'clock / 6 o'clock
+    // sit at 10/36 and 9 / 12 o'clock sit at 26/36 of the indigo->periwinkle ramp.
+    let pi: f32 = 3.14159265
+    let t_start = brand_arc_t(0.0)
+    let t_three_pi = brand_arc_t(pi * 0.5)
+    let t_nine = brand_arc_t(pi)
+    let t_top = brand_arc_t(pi * 1.5)
+    assert t_start > 0.2777 && t_start < 0.2779
+    assert t_three_pi > 0.2777 && t_three_pi < 0.2779
+    assert t_nine > 0.7221 && t_nine < 0.7223
+    assert t_top > 0.7221 && t_top < 0.7223
+
+    let c = ui.canvas.Ctx.new(ui.Rect { x: 0.0, y: 0.0, w: 28.0, h: 28.0 }, 0u64)
+    brand_paint(mut c, 28.0)
+    // 32 arc gradient slices + 2 round caps + 1 trigger dot + 2 chevron strokes.
+    assert ui.canvas.Ctx.len(c) == 37u64
+    assert ui.canvas.Ctx.tri_len(c) == 0u64
+    assert ui.canvas.Ctx.dropped(c) == 0u64
+}

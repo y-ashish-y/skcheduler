@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">
+  <defs>
+    <linearGradient id="sidebar-bg" x1="16" y1="1" x2="16" y2="31" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#181B22"/>
+      <stop offset="1" stop-color="#0D0F13"/>
+    </linearGradient>
+    <linearGradient id="sidebar-border" x1="16" y1="1" x2="16" y2="31" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="0.2" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="sidebar-arc" x1="25" y1="25" x2="7" y2="7" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5E6AD2"/>
+      <stop offset="1" stop-color="#818CF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="30" height="30" rx="7" fill="url(#sidebar-bg)"/>
+  <rect x="1.5" y="1.5" width="29" height="29" rx="6.5" stroke="url(#sidebar-border)" stroke-width="1"/>
+  <path d="M24 16 A8 8 0 1 1 16 8" stroke="url(#sidebar-arc)" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="21.657" cy="10.343" r="1.8" fill="#A5B4FC"/>
+  <path d="M14 12.5 L19 16 L14 19.5" stroke="#F3F4F6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

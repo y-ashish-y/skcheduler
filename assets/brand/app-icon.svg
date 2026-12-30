@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="app-bg" x1="32" y1="2" x2="32" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#181B22"/>
+      <stop offset="1" stop-color="#0D0F13"/>
+    </linearGradient>
+    <linearGradient id="app-border" x1="32" y1="2" x2="32" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="0.2" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="app-arc" x1="50" y1="50" x2="14" y2="14" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5E6AD2"/>
+      <stop offset="1" stop-color="#818CF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#app-bg)"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="13.5" stroke="url(#app-border)" stroke-width="1"/>
+  <path d="M48 32 A16 16 0 1 1 32 16" stroke="url(#app-arc)" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="43.314" cy="20.686" r="3.2" fill="#A5B4FC"/>
+  <path d="M28 25 L38 32 L28 39" stroke="#F3F4F6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
