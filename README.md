@@ -1,3 +1,5 @@
+<img src="assets/brand/app-icon.svg" width="80" height="80" alt="skcheduler logo">
+
 # skcheduler
 
 A Linux-first desktop task scheduler written in [Blood](https://blood-lang.org), ported in behaviour from [Cronicle v1](https://github.com/jhuckaby/Cronicle). It contains no xyOps features.
