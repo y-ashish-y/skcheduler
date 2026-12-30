@@ -113,6 +113,8 @@ pub enum Msg {
     ApiKeyToggle { id: str }
     ApiKeyDelete { id: str }
     DismissNewKey
+    // MCP setup
+    ToggleMcpKey
     // Settings
     SettingsEdit { field: SettingsField, text: str }
     SettingsToggleTls
@@ -307,6 +309,8 @@ pub struct App {
     pub key_form_open: bool = false
     pub key_form: ApiKeyForm = ApiKeyForm {}
     pub new_api_key: str = ""
+    // MCP setup
+    pub mcp_hide_key: bool = false
     // settings
     pub settings: SettingsForm = SettingsForm {}
     pub settings_gen: u64 = 0u64
@@ -1951,6 +1955,7 @@ pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http
         .ApiKeyToggle { id } => { toggle_api_key(mut app, id) }
         .ApiKeyDelete { id } => { delete_api_key(mut app, id) }
         .DismissNewKey => { app.new_api_key = "" }
+        .ToggleMcpKey => { app.mcp_hide_key = !app.mcp_hide_key }
         .SettingsEdit { field, text } => {
             match field {
                 .SmtpHostname => app.settings.smtp_hostname = text

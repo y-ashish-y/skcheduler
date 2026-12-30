@@ -12,7 +12,7 @@ Status: **v0.1.0**, Linux. Feature-by-feature status and known limitations are i
 - **Plugins:** Cronicle JSON stdin/stdout protocol, progress, performance metrics, `JOB_*`/`CRONICLE` environment, built-in Shell and HTTP Request plugins, custom executables with parameters.
 - **Operations:** dashboard, job history and event stats, live logs, activity log, categories, plugins, API keys, settings, scheduler on/off.
 - **Automation:** all documented Cronicle `/api/app/*/v1` calls on loopback, plus local admin endpoints used by the UI and `tests/e2e.py`, and a local MCP endpoint for agents.
-- **Desktop UI:** native Blood `ui` app (no webview) with a layered dark design system, vector icons, grouped sidebar, keyboard shortcuts (`R` refresh, `N` new schedule), and Dashboard, Schedule, Event editor (including a **Choose File** picker that loads shell scripts from local files), Jobs, Event Stats, Categories, Plugins, Activity, API Keys and Settings.
+- **Desktop UI:** native Blood `ui` app (no webview) with a layered dark design system, vector icons, grouped sidebar, keyboard shortcuts (`R` refresh, `N` new schedule), and Dashboard, Schedule, Event editor (including a **Choose File** picker that loads shell scripts from local files), Jobs, Event Stats, Categories, Plugins, Activity, API Keys, Settings and an **MCP** setup screen below Settings with ready-to-paste Claude Code, Codex CLI, OpenCode and generic client configs.
 
 Not included: multi-server clusters, server groups/failover/discovery, user login/roles, external storage engines, and every xyOps feature. See [docs/parity.md](docs/parity.md) for partial items.
 
@@ -93,6 +93,8 @@ Requests use `Content-Type: application/json` and `Accept: application/json, tex
 ```
 
 Tools (10): `list_schedules`, `get_schedule`, `create_schedule`, `update_schedule`, `delete_schedule`, `run_schedule`, `list_jobs`, `get_job`, `get_job_log`, `abort_job`. Schedules are tasks/events; jobs are runs. Shell scripts go inline in `params.script` or in a local file via `script_path` (absolute or `~/...`, UTF-8 text up to 1 MiB), mirroring the desktop editor's **Choose File** button; on `update_schedule`, `script_path` replaces `params.script` while preserving other params. Timing accepts Cronicle timing dimensions or `{"crontab":"..."}`. `get_job_log` pages with `offset`/`limit` (default 64 KiB, max 2 MB, UTF-8-boundary safe). Typical flow: `list_schedules` → `get_schedule` → `create_schedule`/`update_schedule`/`delete_schedule`; `run_schedule` → `get_job` until terminal → `get_job_log`; `list_jobs` for recent runs. Only schedule/job/log tools are exposed (no settings, API keys, plugins or categories).
+
+The desktop app's **MCP** screen (sidebar, below Settings) shows this endpoint, the protocol version, the API key (with hide/show) and copy-ready config snippets for Claude Code (`.mcp.json`), Codex CLI (`config.toml`), OpenCode (`opencode.json`) and any other Streamable HTTP MCP client.
 
 This is a skcheduler local automation feature, not xyOps. Verify a running endpoint with the pure-Blood MCP client check (built on Blood's `pkg/mcp/http.Client`, also included in the bundle as `bin/mcp-check`):
 

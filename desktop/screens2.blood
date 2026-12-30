@@ -418,3 +418,159 @@ fn draw_settings_ui(s: App, mut v: ui.View<Msg>) {
         })
     })
 }
+
+// ---- MCP setup ----
+
+priv fn mcp_fill(tpl: str, endpoint: str, key: str) -> str {
+    tpl.replace("__URL__", endpoint).replace("__KEY__", key)
+}
+
+priv fn mcp_claude_config(endpoint: str, key: str) -> str {
+    let tpl = r#"{
+  "mcpServers": {
+    "skcheduler": {
+      "type": "http",
+      "url": "__URL__",
+      "headers": {
+        "Authorization": "Bearer __KEY__"
+      }
+    }
+  }
+}"#
+    mcp_fill(tpl, endpoint, key)
+}
+
+priv fn mcp_codex_config(endpoint: str, key: str) -> str {
+    let tpl = r#"[mcp_servers.skcheduler]
+url = "__URL__"
+http_headers = { "Authorization" = "Bearer __KEY__" }"#
+    mcp_fill(tpl, endpoint, key)
+}
+
+priv fn mcp_opencode_config(endpoint: str, key: str) -> str {
+    let tpl = r#"{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "skcheduler": {
+        "type": "remote",
+        "url": "__URL__",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer __KEY__"
+        }
+      }
+    }
+  }
+}"#
+    mcp_fill(tpl, endpoint, key)
+}
+
+priv fn mcp_generic_config(endpoint: str, key: str) -> str {
+    let tpl = r#"POST __URL__
+Content-Type: application/json
+Accept: application/json, text/event-stream
+Authorization: Bearer __KEY__"#
+    mcp_fill(tpl, endpoint, key)
+}
+
+priv fn mcp_info_tile(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: str, mono: bool) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0)
+        radius: 8.0
+        bg: .Some(ui.Color.from_rgb(0x0F1115u32, 1.0))
+        border_w: 1.0
+        border: .Some(c_border_soft())
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: st, gap: 5.0 }, |mut v| {
+        let ls = st_label(mut v, c_muted())
+        v.text("lbl", label, ls)
+        let vs = if mono {
+            v.style(ui.Style {
+                font: ui.Font { letter_spacing: -0.1, ..ui.Font.sized(12.5, ui.FACE_MONO) }
+                color: .Some(c_text())
+            })
+        } else {
+            v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(c_text()) })
+        }
+        v.text_box("val", value, .Fill, .Hug, vs)
+        let hs = st_text(mut v, 11.5, ui.FACE_REGULAR, c_muted())
+        v.text_box("hint", hint, .Fill, .Hug, hs)
+    })
+}
+
+priv fn mcp_code_block(mut v: ui.View<Msg>, key: str, code: str) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0)
+        radius: 8.0
+        bg: .Some(ui.Color.from_rgb(0x0A0C0Fu32, 1.0))
+        border_w: 1.0
+        border: .Some(c_border_soft())
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: st }, |mut v| {
+        let cs = v.style(ui.Style {
+            font: ui.Font { line_height: 17.0, ..ui.Font.sized(11.5, ui.FACE_MONO) }
+            color: .Some(ui.Color.from_rgb(0xD7DAE0u32, 1.0))
+        })
+        v.text_box("code", code, .Fill, .Hug, cs)
+    })
+}
+
+priv fn mcp_client_card(mut v: ui.View<Msg>, key: str, title: str, where: str, hint: str, code: str) {
+    let st = v.style(card_style())
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: st, gap: 10.0 }, |mut v| {
+        v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+            let ts = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) })
+            v.text("title", title, ts)
+            let ws = st_mono(mut v, 11.0, c_muted())
+            v.text_box("where", where, .Fill, .Hug, ws)
+        })
+        if hint.len() > 0u64 {
+            let hs = st_text(mut v, 12.0, ui.FACE_REGULAR, c_text2())
+            v.text_box("hint", hint, .Fill, .Hug, hs)
+        }
+        mcp_code_block(mut v, "code", code)
+    })
+}
+
+fn draw_mcp_ui(s: App, mut v: ui.View<Msg>) {
+    let endpoint = "${s.api_base}/mcp"
+    let key = if s.mcp_hide_key || s.api_key.len() == 0u64 { "<api-key>".clone() } else { s.api_key.clone() }
+    let discovery = if s.data_dir.len() > 0u64 { "${s.data_dir}/runtime.json" } else { "runtime.json".clone() }
+    v.col("mcp", ui.Box { gap: 16.0, h: .Hug }, |mut v| {
+        let conn_st = v.style(card_style())
+        v.col("mcp_conn", ui.Box { style: conn_st, gap: 14.0 }, |mut v| {
+            v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+                section_title(mut v, "h", "Connect agents over MCP", "Give Claude Code, Codex, OpenCode or any MCP client local access to schedules, jobs and logs.")
+                v.space()
+                button(mut v, "toggle_key", if s.mcp_hide_key { "Show key" } else { "Hide key" }, .Secondary, .Sm, .Some(Icon.KeyRound), "", false, Msg.ToggleMcpKey)
+            })
+            let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 0.72 }]
+            v.grid("info_grid", ui.Box { gap: 12.0 }, cols, |mut v| {
+                mcp_info_tile(mut v, "endpoint", "MCP endpoint", endpoint.clone(), "Streamable HTTP · POST only", true)
+                mcp_info_tile(mut v, "protocol", "Protocol", "2026-07-28", "Stateless JSON · no sessions or SSE", true)
+                mcp_info_tile(mut v, "auth", "Auth header", "Authorization: Bearer <key>", "X-API-Key: <key> is also accepted", false)
+                mcp_info_tile(mut v, "key", "API key", key.clone(), "From ui.key · any enabled key with matching privileges", true)
+            })
+            let note_st = v.style(ui.Style {
+                pad: ui.Insets.xy(12.0, 10.0)
+                radius: 8.0
+                bg: .Some(c_tint_on(c_canvas(), c_info(), 0.08))
+                border_w: 1.0
+                border: .Some(c_info().with_alpha(0.25))
+            })
+            v.row("note", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0, style: note_st }, |mut v| {
+                icon(mut v, "ic", Icon.Info, 14.0, c_info())
+                let ns = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_text2()) })
+                v.text_box("text", "Loopback only (127.0.0.1). Clients must send Content-Type: application/json and Accept: application/json, text/event-stream; responses are JSON. Discovery file: ${discovery}", .Fill, .Hug, ns)
+            })
+        })
+        let cols2: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+        v.grid("clients", ui.Box { gap: 14.0 }, cols2, |mut v| {
+            mcp_client_card(mut v, "claude", "Claude Code", "Project .mcp.json (or user scope via claude mcp add)", "Save the config, then run /mcp inside Claude Code to verify.", mcp_claude_config(endpoint.clone(), key.clone()))
+            mcp_client_card(mut v, "codex", "Codex CLI", "~/.codex/config.toml or .codex/config.toml", "Restart Codex, then run codex mcp list to confirm skcheduler is registered.", mcp_codex_config(endpoint.clone(), key.clone()))
+            mcp_client_card(mut v, "opencode", "OpenCode", "~/.config/opencode/opencode.json or opencode.jsonc", "Merge skcheduler into your existing mcp.servers map, then restart OpenCode.", mcp_opencode_config(endpoint.clone(), key.clone()))
+            mcp_client_card(mut v, "generic", "Any MCP client", "Streamable HTTP transport", "10 tools cover schedule CRUD, manual runs, job status and logs. No OAuth: send the Authorization header.", mcp_generic_config(endpoint.clone(), key.clone()))
+        })
+    })
+}

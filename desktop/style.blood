@@ -168,6 +168,7 @@ fn input_style() -> ui.Style {
     Shield
     Bolt
     FileText
+    Link
 }
 
 fn ip(x: f32, y: f32, s: f32) -> ui.canvas.Pt {
@@ -436,6 +437,20 @@ fn icon_paint(mut c: ui.canvas.Ctx, kind: Icon, s: f32, ink: ui.Color) {
             iline(mut c, s, 8.0, 12.0, 16.0, 12.0, st)
             iline(mut c, s, 8.0, 15.5, 16.0, 15.5, st)
             iline(mut c, s, 8.0, 19.0, 13.0, 19.0, st)
+        }
+        Icon.Link => {
+            // Interlocking chain links.
+            iline(mut c, s, 10.0, 14.0, 14.0, 10.0, st)
+            iline(mut c, s, 8.0, 16.0, 5.5, 16.0, st)
+            iline(mut c, s, 5.5, 16.0, 2.8, 13.3, st)
+            iline(mut c, s, 2.8, 13.3, 5.5, 10.6, st)
+            iline(mut c, s, 5.5, 10.6, 8.0, 10.6, st)
+            iline(mut c, s, 8.0, 10.6, 9.4, 9.2, st)
+            iline(mut c, s, 16.0, 8.0, 18.5, 8.0, st)
+            iline(mut c, s, 18.5, 8.0, 21.2, 10.7, st)
+            iline(mut c, s, 21.2, 10.7, 18.5, 13.4, st)
+            iline(mut c, s, 18.5, 13.4, 16.0, 13.4, st)
+            iline(mut c, s, 16.0, 13.4, 14.6, 14.8, st)
         }
     }
 }

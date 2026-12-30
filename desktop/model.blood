@@ -19,6 +19,7 @@ pub struct Config {
     Activity
     ApiKeys
     Settings
+    Mcp
     EventEditor
     EventStats
 }

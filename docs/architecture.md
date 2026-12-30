@@ -174,6 +174,7 @@ Single native window, dark theme, sidebar: Dashboard, Schedule, Jobs, Categories
 - Activity: list with refresh.
 - API Keys: list + create (shows key once or in list) / toggle / delete.
 - Settings: scheduler, SMTP, webhook, base URL, max jobs, retention.
+- MCP (sidebar, below Settings): endpoint URL (`<api-base>/mcp`), protocol 2026-07-28, auth header, API key with hide/show toggle, discovery file path, and setup configs for Claude Code (`.mcp.json`), Codex CLI (`config.toml`), OpenCode (`opencode.json`, `mcp.servers` remote entry with `oauth: false`) and any other Streamable HTTP MCP client.
 - Use no xyOps features or branding. Keep errors visible (toast/banner).
 
 UI must still build/run if daemon is down: show connection error and a Retry button; do not trap.

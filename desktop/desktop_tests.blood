@@ -131,7 +131,7 @@ test "Scene draws all screens headlessly and handles navigation" {
         assert w.node_count() > 20u64
 
         // Every screen renders sample data without trapping.
-        let screens: [Screen; 9] = [.Dashboard, .Schedule, .Jobs, .Categories, .Plugins, .Activity, .ApiKeys, .Settings, .EventStats]
+        let screens: [Screen; 10] = [.Dashboard, .Schedule, .Jobs, .Categories, .Plugins, .Activity, .ApiKeys, .Settings, .Mcp, .EventStats]
         for sc in screens {
             let a2 = sample_app()
             a2.screen = sc
@@ -336,5 +336,50 @@ test "script picker loads a script file from folders into the editor" {
         assert w3.node_count() > 40u64
         tupd(mut app, Msg.ScriptFileCancel)
         assert !app.script_picker.open
+    }
+}
+
+
+test "MCP sidebar screen renders client setup and toggles API key" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let w = ui.Scene.open<Msg>(512, 1280.0, 1800.0)
+        let sh = ui.FakeShell {}
+        let app = sample_app()
+        app.api_base = "http://127.0.0.1:3013"
+        app.api_key = "abcdef0123456789abcdef0123456789"
+        app.data_dir = "/tmp/sk-data"
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+        let nav = ui.key("root").child("frame").child("sidebar").child("nav").child("nav_mcp")
+        assert w.control(nav) is .Some(_)
+        w.input_with(mut app, ui.Input.Activate { id: nav }, draw, { mut s, move m, move cmds => {
+            let c = move cmds
+            update(mut s, move m, mut c)
+            c
+        } })
+        assert app.screen is .Mcp
+        let w2 = ui.Scene.open<Msg>(512, 1280.0, 1800.0)
+        let _ = w2.step_with(app, mut sh, ui.OutlineText {}, draw)
+        assert w2.node_count() > 80u64
+        let toggle = ui.key("root").child("frame").child("main").child("content").child("mcp").child("mcp_conn").child("head").child("toggle_key")
+        assert w2.control(toggle) is .Some(_)
+
+        let endpoint = "http://127.0.0.1:3013/mcp"
+        let key = "abcdef0123456789abcdef0123456789"
+        let claude = mcp_claude_config(endpoint.clone(), key.clone())
+        assert claude.contains("\"type\": \"http\"") && claude.contains(endpoint) && claude.contains(key)
+        let codex = mcp_codex_config(endpoint.clone(), key.clone())
+        assert codex.contains("[mcp_servers.skcheduler]") && codex.contains("http_headers") && codex.contains(endpoint)
+        let opencode = mcp_opencode_config(endpoint.clone(), key.clone())
+        assert opencode.contains(r#""$schema""#) && opencode.contains("\"type\": \"remote\"") && opencode.contains("\"oauth\": false") && opencode.contains(endpoint)
+        let generic = mcp_generic_config(endpoint.clone(), key.clone())
+        assert generic.contains("Accept: application/json, text/event-stream") && generic.contains("Authorization: Bearer ${key}")
+
+        // Hide key redacts snippets.
+        tupd(mut app, Msg.ToggleMcpKey)
+        assert app.mcp_hide_key
+        let hidden = if app.mcp_hide_key || app.api_key.len() == 0u64 { "<api-key>".clone() } else { app.api_key.clone() }
+        let redacted = mcp_claude_config(endpoint.clone(), hidden)
+        assert redacted.contains("<api-key>") && !redacted.contains(key)
+        let _ = w2.step_with(app, mut sh, ui.OutlineText {}, draw)
     }
 }

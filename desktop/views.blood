@@ -11,6 +11,7 @@ fn screen_name(s: Screen) -> str {
         .Activity => "Activity"
         .ApiKeys => "API Keys"
         .Settings => "Settings"
+        .Mcp => "MCP"
         .EventEditor => "Schedule Editor"
         .EventStats => "Event Stats"
     }
@@ -103,6 +104,8 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
                     draw_api_keys(s, mut v)
                 } else if s.screen is .Settings {
                     draw_settings(s, mut v)
+                } else if s.screen is .Mcp {
+                    draw_mcp(s, mut v)
                 }
             })
         })
@@ -179,6 +182,7 @@ fn draw_sidebar(s: App, mut v: ui.View<Msg>) {
             nav_item(mut v, "nav_plugins", "Plugins", Icon.Puzzle, .Plugins, s.screen)
             nav_item(mut v, "nav_apikeys", "API Keys", Icon.KeyRound, .ApiKeys, s.screen)
             nav_item(mut v, "nav_settings", "Settings", Icon.Sliders, .Settings, s.screen)
+            nav_item(mut v, "nav_mcp", "MCP", Icon.Link, .Mcp, s.screen)
             v.space()
             let div_st = v.style(ui.Style { bg: .Some(c_border_soft()) })
             v.rect("footer_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
@@ -822,6 +826,7 @@ fn draw_editor(s: App, mut v: ui.View<Msg>) { draw_editor_ui(s, mut v) }
 fn draw_event_stats(s: App, mut v: ui.View<Msg>) { draw_event_stats_ui(s, mut v) }
 fn draw_categories(s: App, mut v: ui.View<Msg>) { draw_categories_ui(s, mut v) }
 fn draw_plugins(s: App, mut v: ui.View<Msg>) { draw_plugins_ui(s, mut v) }
+fn draw_mcp(s: App, mut v: ui.View<Msg>) { draw_mcp_ui(s, mut v) }
 fn draw_activity(s: App, mut v: ui.View<Msg>) { draw_activity_ui(s, mut v) }
 fn draw_api_keys(s: App, mut v: ui.View<Msg>) { draw_api_keys_ui(s, mut v) }
 fn draw_settings(s: App, mut v: ui.View<Msg>) { draw_settings_ui(s, mut v) }
