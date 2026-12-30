@@ -170,7 +170,7 @@ pub fn has_plugin(plugs: Vec<Plugin>, id: str) -> bool {
     false
 }
 
-pub fn initialize_backend(store: Shared<Mutex<SharedState>>, data_dir: str, admin_key: str) -> Result<(), str> needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+pub fn initialize_backend(store: Shared<Mutex<SharedState>>, data_dir: str, admin_key: str, port: u16) -> Result<(), str> needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let init_ok: bool = try { store_init()?; true } catch { _ => false }
     if !init_ok { return .Err("Failed to initialize SQLite database".clone()) }
     let events = try { load_events()? } catch { _ => return .Err("Failed to load events".clone()) }
@@ -181,6 +181,11 @@ pub fn initialize_backend(store: Shared<Mutex<SharedState>>, data_dir: str, admi
     let activity = try { load_activity()? } catch { _ => return .Err("Failed to load activity".clone()) }
     let cursors0 = try { load_cursors()? } catch { _ => return .Err("Failed to load cursors".clone()) }
     let settings = try { load_settings()? } catch { _ => return .Err("Failed to load settings".clone()) }
+    // Base app URL defaults to the actual loopback listen port unless the user saved an explicit URL.
+    let base_url_explicit = try { base_app_url_explicit()? } catch { _ => false }
+    if !base_url_explicit || settings.base_app_url.trim().is_empty() {
+        settings.base_app_url = "http://127.0.0.1:${port}".clone()
+    }
     // Expire job history older than job_data_expire_days (0 disables expiry).
     let history = history0.clone()
     if settings.job_data_expire_days > 0 && history.len() > 0 {
@@ -195,8 +200,8 @@ pub fn initialize_backend(store: Shared<Mutex<SharedState>>, data_dir: str, admi
         }
         history = keep
     }
-    let enabled_meta = try { meta_get("scheduler_enabled")? } catch { _ => Option.Some("1".clone()) }
-    let scheduler_enabled = match enabled_meta { .Some(v) => v != "0", .None => true }
+    let enabled_stored = try { store_get("settings", "scheduler_enabled")? } catch { _ => Option.Some("1".clone()) }
+    let scheduler_enabled = match enabled_stored { .Some(v) => v != "0", .None => true }
     let _ = try { store_put("settings", "settings", std.json.encode(settings.clone()))?; true } catch { _ => false }
 
     // Always keep the General category and built-in plugins available.
@@ -247,7 +252,7 @@ pub fn serve_with_store(store: Shared<Mutex<SharedState>>, data_dir: str, port: 
     ensure_http_helper(data_dir.clone())
     let served: bool = false
     let init_msg: str = ""
-    match initialize_backend(store, data_dir.clone(), admin_key) {
+    match initialize_backend(store, data_dir.clone(), admin_key, port) {
         .Ok(()) => {
             std.sys.Stdio.eprintln("skchedulerd listening on http://127.0.0.1:${port} (data: ${data_dir})")
             provide { Api(store) } {
@@ -355,6 +360,8 @@ pub fn import_mode(data_dir: str, args: Vec<str>) -> u8 needs { sql.Db, std.sys.
         for p in bundle.plugins { store_put("plugin", p.id.clone(), std.json.encode(p))? }
         for k in bundle.api_keys { store_put("api_key", k.id.clone(), std.json.encode(k))? }
         store_put("settings", "settings", std.json.encode(bundle.settings.clone()))?
+        let imported_url = bundle.settings.base_app_url.trim().clone()
+        store_put("settings", "base_app_url_explicit", if imported_url.is_empty() { "0".clone() } else { "1".clone() })?
         std.sys.Stdio.eprintln("Imported ${bundle.events.len()} events, ${bundle.categories.len()} categories and ${bundle.plugins.len()} plugins. Restart skchedulerd to load them.")
         true
     } catch {

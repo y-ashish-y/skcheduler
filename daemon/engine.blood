@@ -905,6 +905,8 @@ pub fn action_get_settings(store: Shared<Mutex<SharedState>>, _input: std.json.V
 
 pub fn action_update_settings(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db } {
     require_admin(caller)?
+    let base_url_given = j_has(input, "base_app_url")
+    let base_url_empty = base_url_given && j_str(input, "base_app_url", "").trim().is_empty()
     let settings = Shared.with_mutex(store, |mut s: SharedState| -> Settings {
         let cur = s.settings.clone()
         if j_has(input, "smtp_hostname") { cur.smtp_hostname = j_str(input, "smtp_hostname", "") }
@@ -913,7 +915,10 @@ pub fn action_update_settings(store: Shared<Mutex<SharedState>>, input: std.json
         if j_has(input, "smtp_pass") { cur.smtp_pass = j_str(input, "smtp_pass", "") }
         if j_has(input, "smtp_tls") { cur.smtp_tls = flag_from(input, "smtp_tls", false) }
         if j_has(input, "email_from") { cur.email_from = j_str(input, "email_from", "skcheduler@localhost") }
-        if j_has(input, "base_app_url") { cur.base_app_url = j_str(input, "base_app_url", cur.base_app_url.clone()) }
+        if base_url_given {
+            let raw_url = j_str(input, "base_app_url", "").trim().clone()
+            cur.base_app_url = if raw_url.is_empty() { "http://127.0.0.1:${s.port}".clone() } else { raw_url }
+        }
         if j_has(input, "universal_web_hook") { cur.universal_web_hook = j_str(input, "universal_web_hook", "") }
         if j_has(input, "max_jobs") { cur.max_jobs = j_u64(input, "max_jobs", 0) }
         if j_has(input, "list_row_max") { cur.list_row_max = j_u64(input, "list_row_max", 10000) }
@@ -924,6 +929,9 @@ pub fn action_update_settings(store: Shared<Mutex<SharedState>>, input: std.json
         cur
     })
     let _ = db_put("settings", "settings", std.json.encode(settings))
+    if base_url_given {
+        let _ = db_put("settings", "base_app_url_explicit", if base_url_empty { "0".clone() } else { "1".clone() })
+    }
     .Ok(ok_json(jnull()))
 }
 

@@ -60,7 +60,7 @@ Status: `done`, `partial` (working with a listed limitation), or `excluded` (out
 | Plugins CRUD and parameter schema editor | done | API + desktop Plugins screen (id/label/type/value rows) |
 | API keys, active/disabled, privileges | done | E2E 12; full CRUD + privileges API; desktop list/create/disable/delete (editing privileges of an existing key is API-only) |
 | Scheduler on/off state | done | E2E 11; desktop header toggle |
-| Settings (SMTP, webhook, base URL, limits, env) | done | API checked; SMTP password never returned; desktop Settings screen |
+| Settings (SMTP, webhook, base URL, limits, env) | done | API checked; SMTP password never returned; desktop Settings screen; `base_app_url` defaults to the actual loopback listen port (including launcher-picked ports); settings and scheduler master state persist across restart (E2E 14) |
 | Documented `/api/app/*/v1` calls | done | E2E 01-14 exercise status, schedule, events, histories, run, job status/active, update_job(s), abort, master state, logs, queues, categories/plugins/keys/settings; E2E 15 covers the local MCP endpoint |
 | Localhost-only binding, API key auth | done | `http.serve_with` loopback only; header/query/body key forms; disabled and restricted keys rejected (E2E 02/12) |
 | Backup export/import | done | `skchedulerd export FILE` / `import FILE`; JSON bundle of events/categories/plugins/keys/settings (no history/logs), verified by round-trip into a fresh data dir |

@@ -264,9 +264,16 @@ pub fn load_cursors() -> Vec<Cursor> needs { sql.Db } fails { sql.Error } {
 }
 
 pub fn load_settings() -> Settings needs { sql.Db } fails { sql.Error } {
-    match meta_get("settings")? {
+    match store_get("settings", "settings")? {
         .Some(text) => std.json.decode<Settings>(text) ?? Settings {},
         .None => Settings {},
+    }
+}
+
+pub fn base_app_url_explicit() -> bool needs { sql.Db } fails { sql.Error } {
+    match store_get("settings", "base_app_url_explicit")? {
+        .Some(v) => v == "1",
+        .None => false,
     }
 }
 

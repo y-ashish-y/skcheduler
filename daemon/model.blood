@@ -326,7 +326,7 @@ pub struct Settings {
     pub smtp_pass: str = ""
     pub smtp_tls: bool = false
     pub email_from: str = "skcheduler@localhost"
-    pub base_app_url: str = "http://127.0.0.1:3012"
+    pub base_app_url: str = ""
     pub universal_web_hook: str = ""
     pub max_jobs: u64 = 0
     pub list_row_max: u64 = 10000

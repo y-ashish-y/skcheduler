@@ -614,6 +614,10 @@ def scenario_seeds(api, ctx):
     settings = api.ok("get_settings")
     value = settings.get("settings")
     assert isinstance(value, dict), f"get_settings settings: {settings!r}"
+    expected_base = f"http://127.0.0.1:{ctx.port}"
+    assert value.get("base_app_url") == expected_base, (
+        f"default base_app_url should follow the listen port {expected_base}: "
+        f"{value!r}")
 
 
 @scenario("event lifecycle + validation")
@@ -1487,12 +1491,30 @@ def scenario_restart(api, ctx):
     assert lifecycle, "lifecycle event id missing (scenario 4 did not set it)"
     assert manual_job, "manual job id missing (scenario 5 did not set it)"
 
+    custom_base = f"http://127.0.0.1:{ctx.port}/custom-base"
+    api.ok("update_settings", {"base_app_url": custom_base})
+    api.ok("update_master_state", {"enabled": 0})
+
     ctx.daemon.stop(graceful=True, timeout=10.0)
     ctx.daemon.start(timeout=20.0)
     api2 = ApiClient(ctx.port, ctx.admin_key, verbose=api.verbose)
 
     st = api2.ok("status", auth="none")
     assert is_success_code(st.get("code"))
+
+    persisted_settings = api2.ok("get_settings").get("settings")
+    assert isinstance(persisted_settings, dict) \
+        and persisted_settings.get("base_app_url") == custom_base, (
+            f"settings did not persist across restart: {persisted_settings!r}")
+    persisted_master = api2.ok("get_master_state").get("state")
+    assert isinstance(persisted_master, dict) \
+        and flag(persisted_master.get("enabled")) is False, (
+            f"master state did not persist across restart: {persisted_master!r}")
+    api2.ok("update_settings", {"base_app_url": ""})
+    reset_base = api2.ok("get_settings").get("settings", {}).get("base_app_url")
+    assert reset_base == f"http://127.0.0.1:{ctx.port}", (
+        f"clearing base_app_url should derive from the port: {reset_base!r}")
+    api2.ok("update_master_state", {"enabled": 1})
 
     got = api2.ok("get_event", {"id": lifecycle})
     ev = got.get("event")
