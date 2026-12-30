@@ -13,21 +13,22 @@ This file is the contract between `core`, `daemon`, `desktop` and `tests/e2e.py`
   - Running with no subcommand behaves as `serve`, with flags `--data-dir` (default `$XDG_DATA_HOME/skcheduler`) and `--port` (default `3012`).
 - `skcheduler.desktop.main` -> `build/skcheduler`
   - `skcheduler [--api URL] [--api-key KEY] [--data-dir DIR]`
-  - If `--api-key` is omitted it reads `DIR/ui.key`. If the API is not reachable it starts the sibling `skchedulerd` on `127.0.0.1:3012` using `DIR`.
+  - If `--api-key` is omitted it reads `DIR/ui.key`. The desktop binary does not start or manage a daemon; if the API is not reachable it shows a connection error and Retry.
+- Linux bundle (`scripts/build-linux.sh`): `bin/skcheduler` is a shell launcher that probes `127.0.0.1` ports 3012–3023 for a running local `skchedulerd`, otherwise starts the sibling `bin/skchedulerd` (`serve --data-dir DIR --port PORT`) on the first free port and waits for it, then runs `bin/scheduler.bin --api URL --data-dir DIR "$@"`. It stops a daemon it started when the window exits and leaves an already-running daemon running. `bin/skchedulerd` wraps `bin/skchedulerd.bin`.
 - `core/` has no process, network or UI code. Both binaries depend on it.
 
-All defaults are loopback-only. `skchedulerd` writes `ui.key` (a generated admin API key) into the data dir with mode 0600 on first start.
+All defaults are loopback-only. `skchedulerd` writes `ui.key` (a generated admin API key) into the data dir at startup and on `key create`; newly created files use mode 0600.
 
 ## Local storage
 
-Data dir default: `$XDG_DATA_HOME/skcheduler` or `~/.local/share/skcheduler`, mode 0700.
+Data dir default: `$XDG_DATA_HOME/skcheduler` or `~/.local/share/skcheduler`, created with `std.sys.Fs.make_dir_all` (umask-dependent, no forced mode).
 
-- `skcheduler.db` — SQLite database via `sql.sqlite`, table `records(ns TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(ns, id))` and `meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)`. Namespaces: `event`, `category`, `plugin`, `api_key`, `activity`, `history` (completed jobs), `queue`, `active` (running jobs, for crash cleanup), `settings` (`settings`, `scheduler_enabled`, `base_app_url_explicit`).
+- `skcheduler.db` — SQLite database via `sql.sqlite`, table `records(ns TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(ns, id))` and `meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)`. Record namespaces: `event`, `category`, `plugin`, `api_key`, `activity`, `history` (completed jobs), `cursor` (per-event scheduler cursor, id = event id), `settings` (ids `settings`, `scheduler_enabled`, `base_app_url_explicit`). Queue, pending and active jobs are memory-only and not written to the database.
 - `logs/jobs/<job_id>.log` — job logs, created at job launch.
-- `ui.key` — desktop/API admin key, mode 0600.
+- `ui.key` — desktop/API admin key, mode 0600 when created.
 - `runtime.json` — written atomically by the daemon on its first tick after binding (retried on failure): `{version, pid, port, api_url, mcp_url, protocol_version}` (never the API key), so clients can find the launcher-selected port.
 
-Launch-time recovery: jobs left in `active` from a previous process are completed as failed (`code: 999`, "interrupted by scheduler shutdown") and moved to history; if attached to a queued retry/catch-up item, normal retry/catch-up rules apply.
+Job state: active, pending and queued jobs live only in daemon memory and are not persisted or reconciled across restarts. Child processes are spawned with their own process group (`own_group = true`), so they may outlive a daemon crash.
 
 ## Core types (JSON field names follow Cronicle v1)
 
@@ -63,7 +64,7 @@ All events and job payloads use Cronicle's snake_case names. Timestamps are epoc
 
 ### Plugin
 
-`{"id","title","enabled":true,"executable","params":[{"id","label","type","value","menu","size"}],"cwd":"","uid":"","notes":"","created","modified","username":"admin"}`. Parameter `type` is one of `text`, `textarea`, `checkbox`, `menu`, `hidden`. Seeds: `shell` (`Shell Plugin`, executable `builtin:shell`, default param `script`) and `http` (`HTTP Request Plugin`, executable `builtin:http`, params `method`, `url`, `headers`, `data`, `timeout`, `follow_redirects`). If a plugin's `executable` is a real path/argv, the daemon spawns it directly (no shell); `builtin:*` names are handled in the runner.
+`{"id","title","enabled":true,"executable","params":[{"id","label","type","value","menu","size"}],"cwd":"","uid":"","notes":"","created","modified","username":"admin"}`. Parameter `type` is one of `text`, `textarea`, `checkbox`, `menu`, `hidden`. Seeds: `shell` (`Shell Plugin`, executable `builtin:shell`, default param `script`) and `http` (`HTTP Request Plugin`, executable `builtin:http`, params `method`, `url`, `headers`, `data`, `timeout`, `follow_redirects`). If a plugin's `executable` is a real path/argv, the daemon spawns it directly (no shell); `builtin:*` names are handled in `daemon/runner.blood`.
 
 ### Job
 
@@ -89,13 +90,13 @@ Completed jobs are stored in `history` and returned by `get_job_status` (active 
 
 ### Timing and cursors
 
-- Scheduler tick fires matching events once per matching wall-clock minute, in each event's IANA timezone. DST gaps skip nonexistent local times; DST folds fire once for the matching local time. Store the event's internal cursor (`meta` key `cursor:<event_id>`, epoch seconds of the last processed minute) in that timezone's timeline.
-- `catch_up` keeps a per-event FIFO cursor: when a tick is missed or cannot launch due to concurrency/category/plugin, the cursor does not advance past that minute until a job for it launches; queued catch-up jobs appear in the queue. Without `catch_up`, a missed minute is skipped and an activity warning is logged. Manual aborts/timeouts/plugin failures do not re-run as catch-up.
-- Time Machine = update `meta cursor:<event_id>` through `update_event` extra field `cursor` (epoch seconds, interpreted in event timezone); `get_event` returns `cursor_ts` and `cursor_time` (RFC3339 in event tz) for UI.
+- Scheduler tick fires matching events once per matching wall-clock minute, in each event's IANA timezone. DST gaps skip nonexistent local times; DST folds fire once for the matching local time. Store the event's internal cursor (`cursor` record with id = event id, epoch seconds of the last processed minute) in that timezone's timeline.
+- `catch_up`: on each scheduler pass, every matching minute between the previous cursor (exclusive) and the current minute (inclusive) is queued as a pending job, up to 200 minutes per event per pass; if the cap is reached the cursor advances only to the last queued minute so the rest is collected on the next pass. Without `catch_up`, only the current matching minute fires; a missed minute is skipped and an activity warning is logged. Manual aborts/timeouts/plugin failures do not re-run as catch-up.
+- Time Machine = update the event's `cursor` record through `update_event` extra field `cursor` (epoch seconds, interpreted in event timezone); `get_event` returns `cursor_ts` and `cursor_time` (RFC3339 in event tz) for UI.
 
 ### Plugin protocol
 
-The runner spawns the executable, pipes one compact JSON line to stdin:
+The daemon spawns the executable directly with `std.sys.spawn_io` and pipes one compact JSON line to stdin:
 
 `{"id","hostname","command","event","now","log_file","params"}`
 
@@ -131,7 +132,7 @@ Response conventions:
 - `update_job` -> `{code:0}`; allowed keys: title, timeout, retries, retry_delay, chain, chain_error, notify_success, notify_fail, web_hook, cpu_limit, cpu_sustain, memory_limit, memory_sustain, log_max_size. Unknown key fails `code:"validation"`.
 - `update_jobs` -> selectors top-level (event/category/plugin/id, empty = all active), `updates` object validated like update_job; returns `{code:0, count}`.
 - `abort_job` -> `{code:0}`; `id` required.
-- `get_master_state` -> `{code:0, state:{enabled:1|0}}`; `update_master_state` requires `enabled` 0/1 -> `{code:0}`; persisted in meta.
+- `get_master_state` -> `{code:0, state:{enabled:1|0}}`; `update_master_state` requires `enabled` 0/1 -> `{code:0}`; persisted in the `settings` records namespace (`scheduler_enabled`).
 - `status` -> `{code:0, version:"0.1.0", hostname, ip:"127.0.0.1", pid, time, uptime, tick_age, cpu, mem}`.
 
 Additional local API used by the desktop UI (same auth and error shape):

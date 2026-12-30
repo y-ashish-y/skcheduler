@@ -15,7 +15,7 @@ pub fn default_data_dir() -> str needs { std.sys.Env } {
 }
 
 pub fn usage_text() -> str {
-    "skcheduler daemon 0.1.0\n\nusage:\n  skchedulerd [serve] [--data-dir DIR] [--port PORT] [--admin-key KEY]\n  skchedulerd key create [--data-dir DIR] [--title TITLE]\n  skchedulerd version\n\nAll defaults are loopback-only (127.0.0.1:3012).\n"
+    "skcheduler daemon 0.1.0\n\nusage:\n  skchedulerd [serve] [--data-dir DIR] [--port PORT] [--admin-key KEY]\n  skchedulerd key create [--data-dir DIR] [--title TITLE]\n  skchedulerd export [--data-dir DIR] [FILE | --file FILE]\n  skchedulerd import [--data-dir DIR] FILE | --file FILE\n  skchedulerd version\n\nexport writes to stdout when FILE is omitted.\nAll defaults are loopback-only (127.0.0.1:3012).\n"
 }
 
 namespace skcheduler.daemon

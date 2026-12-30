@@ -2,8 +2,8 @@ namespace skcheduler.daemon
 
 // Shared in-memory state. One Shared<Mutex<SharedState>> is created in main, passed to the API
 // layer, and used by the server tick callback. Job processes live outside this state (see
-// runner.blood): the daemon launches a detached `skchedulerd runner` helper for each attempt and
-// polls its small JSON state/done files, so no linear process handles are stored here.
+// supervisor.blood): the tick spawns each job directly with std.sys.spawn_io and keeps its
+// linear IoChild handle in the tick-owned running Vec, so no process handles are stored here.
 
 @derive(std.Json)
 pub struct Cursor {

@@ -21,7 +21,8 @@ cat > "$out/bin/skcheduler" <<'LAUNCHER'
 # Desktop launcher: reuses a running local skchedulerd or starts one on a free loopback port,
 # then stops the daemon it started when the window exits. A daemon that was already running
 # is reused and left running.
-here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+self=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
+here=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd)
 export LD_LIBRARY_PATH="$here/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 DATA_DIR="${SKEDULER_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/skcheduler}"
 mkdir -p "$DATA_DIR" || exit 1
@@ -72,7 +73,8 @@ LAUNCHER
 
 cat > "$out/bin/skchedulerd" <<'WRAPPER'
 #!/bin/sh
-here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+self=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
+here=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd)
 exec "$here/bin/skchedulerd.bin" "$@"
 WRAPPER
 chmod +x "$out/bin/skcheduler" "$out/bin/skchedulerd"
