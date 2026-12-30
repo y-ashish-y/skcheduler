@@ -9,24 +9,24 @@ A Linux desktop task scheduler written in [Blood](https://blood-lang.org) that r
 
 ![skcheduler dashboard](assets/screenshot-dashboard.png)
 
+[Quickstart](#quickstart--installation) · [How It Works](#how-it-works) · [MCP](#local-api-and-mcp) · [Limitations](#current-limitations--tradeoffs)
+
 ## Why This Exists
 
-`cron` and systemd timers fire commands reliably, but run history, live logs, manual runs, aborts, retries and concurrency limits are left to ad-hoc wrappers. Airflow and Cronicle solve those problems for server fleets, with a web stack and multi-node machinery that do little when every job runs on one machine.
+[Cronicle v1](https://github.com/jhuckaby/Cronicle) reaches End of Life on December 31, 2026. If you liked its scheduling model and plugin protocol for running local jobs, the options left are either bare `cron`/systemd timers (where run history, live logs, manual triggers, aborts, retries, and concurrency limits become ad-hoc wrappers) or heavier multi-node orchestrators built for server fleets.
 
-skcheduler keeps Cronicle v1's scheduling model and plugin protocol in a single local daemon with a native desktop UI, SQLite state and on-disk logs. It is an independent port: no Cronicle web UI, no multi-server features and no xyOps features.
+skcheduler is an independent, single-machine port of Cronicle v1: a single local daemon with SQLite state, on-disk logs, and a native desktop UI. It keeps Cronicle v1's timing semantics, plugin protocol, and `/api/app/*/v1` surface—without Node.js, a web UI, multi-server machinery, or xyOps features.
 
 ## Features
 
-- **Scheduling:** Cronicle timing dimensions (years, months, days, weekdays, hours, minutes) with AND semantics, 5-field crontab import, IANA timezones with DST gap/fold handling, one-minute ticks, per-event cursors, catch-up for missed minutes, on-demand schedules and run-now with a custom job clock.
-- **Queues and run control:** per-event `max_children`, per-category `max_concurrent`, global `max_jobs`, FIFO queue with `queue_max`, flush queue, retries with `retry_delay`, timeout, abort, success/failure chains and notes.
-- **Resource limits:** CPU percent, resident memory and log-size limits with sustain windows; `/proc` sampling every 500 ms for the direct plugin process.
-- **Built-in plugins:** Shell (inline script or local file up to 1 MiB, executed as a script file with shebang support) and HTTP Request (method, URL, headers, body, timeout, redirects, success/error regex). Custom plugin executables spawn directly as argv.
-- **Plugin protocol:** Cronicle JSON job line on stdin; newline-delimited JSON on stdout for progress, perf, chain overrides and completion; `NN%` shell progress; `JOB_*`/`CRONICLE` environment variables; all stdout/stderr appended to the job log.
-- **Notifications and hooks:** per-event and category webhooks plus a universal webhook (`job_start`, `job_complete`, `job_launch_failure`) with custom `[header: Name: Value]` headers; SMTP success/failure notifications via `curl`.
-- **Observability:** dashboard, active/queued/completed jobs, live log reads, event stats over the last 50 runs, activity log, and history retention (`list_row_max`, `job_data_expire_days`).
-- **Desktop UI:** native Blood `ui` app, no webview: Dashboard, Schedule, schedule editor, Jobs, Event Stats, Categories, Plugins, Activity, API Keys, Settings and MCP setup. `R` refreshes, `N` opens a new schedule, and connection failures show a banner with Retry.
-- **Automation:** Cronicle `/api/app/*/v1` endpoints on loopback plus local admin endpoints, API keys with per-key privileges, export/import CLI, and `runtime.json` discovery.
-- **MCP:** `POST /mcp` implements MCP 2026-07-28 (stateless Streamable HTTP, JSON responses, no sessions/SSE) with 10 schedule, job and log tools; the UI shows copy-ready client configs.
+- **Cronicle-compatible scheduling:** Cronicle timing dimensions (AND semantics), 5-field crontab import, IANA timezones with DST gap/fold handling, per-event cursors with optional missed-minute catch-up, and on-demand/custom-clock runs.
+- **Run control & queueing:** Per-event, per-category, and global concurrency limits, FIFO queueing, retries with delay, timeouts, aborts, and success/failure job chains.
+- **Resource limits:** CPU percentage, resident memory (RSS), and log-size limits with sustain windows, sampled from `/proc` every 500 ms.
+- **Plugins & protocol:** Built-in Shell (inline or local file with shebang support) and HTTP Request plugins, plus custom executables using Cronicle's stdin/stdout JSON and `NN%` progress protocol.
+- **Hooks & alerts:** Per-event, category, and universal webhooks (start, complete, launch failure) with custom headers, plus SMTP notifications via `curl`.
+- **Observability:** Live log streaming, active/queued/completed job views, 50-run event stats, activity log, and configurable history retention.
+- **Native desktop UI:** Pure Blood GPU UI (no webview) covering schedules, jobs, stats, categories, plugins, API keys, settings, and MCP setup.
+- **Local API & MCP:** Loopback Cronicle v1 REST API with scoped API keys, config export/import CLI, and a stateless Streamable HTTP MCP server (`POST /mcp`) exposing 10 schedule, job, and log tools with copy-ready configs for Claude Code, Codex CLI, and OpenCode.
 
 ## Quickstart / Installation
 
@@ -34,7 +34,7 @@ The prebuilt bundle targets Linux x86_64. Runtime requirements: a Vulkan-capable
 
 ### Prebuilt bundle
 
-Download the tarball from the [v0.1.1 release](https://github.com/y-ashish-y/skcheduler/releases/tag/v0.1.1) or:
+Download the tarball from the [latest release](https://github.com/y-ashish-y/skcheduler/releases/latest) or:
 
 ```sh
 curl -LO https://github.com/y-ashish-y/skcheduler/releases/latest/download/skcheduler-linux-x86_64.tar.gz
@@ -52,6 +52,24 @@ Run from the extracted tarball without installing:
 ```
 
 The launcher reuses a running `skchedulerd` on ports 3012-3023, or starts one on the first free port, and stops only a daemon it started when the window exits. Data goes to `$SKEDULER_DATA_DIR`, else `$XDG_DATA_HOME/skcheduler`, else `~/.local/share/skcheduler`.
+
+### Keeping skchedulerd running in the background
+
+Closing the window stops a daemon started by the launcher. To keep `skchedulerd` running independently, run it as a `systemd --user` service in `~/.config/systemd/user/skchedulerd.service`:
+
+```ini
+[Unit]
+Description=skcheduler local job daemon
+
+[Service]
+ExecStart=%h/.local/bin/skchedulerd serve --port 3012
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Then run `systemctl --user daemon-reload && systemctl --user enable --now skchedulerd`. The desktop app reuses the daemon on port 3012 and leaves it running when the window closes.
 
 ### Build from source
 
@@ -73,7 +91,7 @@ Build dependencies: Clang 19+ (`clang-21` is preferred when present), Vulkan run
 
 ```sh
 ./build/skchedulerd serve --data-dir /tmp/sk-data --port 3012
-LD_LIBRARY_PATH="$HOME/.local/wgpu-native/lib" ./build/scheduler \
+LD_LIBRARY_PATH="$HOME/.local/wgpu-native/lib" ./build/skcheduler \
   --api http://127.0.0.1:3012 --data-dir /tmp/sk-data
 ```
 
@@ -90,7 +108,7 @@ If `--api-key` is omitted, the desktop reads `<data-dir>/ui.key`; the daemon wri
 | `core/` | Pure-Blood domain model, Cronicle timing/crontab parser, IANA timezone handling and script-file helpers. |
 | `mcp-check` (`tools/mcpcheck/`) | Pure-Blood MCP client check built on Blood's `pkg/mcp/http.Client`; also bundled as `bin/mcp-check`. |
 
-Everything is written in Blood 0.0.28 (`workspace.blood` pins the toolchain). There is no Node, Go or Python runtime dependency; Python 3 is used only by `tests/e2e.py`.
+Everything is written in Blood 0.0.28 (`workspace.blood` pins the toolchain). There is no Node, Go or Python runtime dependency; Python 3 is used only by `tests/e2e.py`. The current Linux x86_64 bundle is 9.0 MiB compressed; extracted binaries are 3.0 MiB (`skcheduler`), 7.5 MiB (`skchedulerd`), and 1.8 MiB (`mcp-check`).
 
 ### Scheduling
 
@@ -124,7 +142,7 @@ The data directory is `$SKEDULER_DATA_DIR` for the launcher, `--data-dir` for th
 
 Active, pending and queued jobs live in memory only. If the daemon dies, child processes in their own process groups can keep running, but their job records are not persisted or reconciled on the next start.
 
-`skchedulerd export --data-dir DIR --file backup.json` and `import --data-dir DIR --file backup.json` back up and restore configuration (schedules, categories, plugins, API keys, settings) without history or logs; stop the daemon before import and restart afterwards.
+`skchedulerd export --data-dir DIR --file backup.json` and `import --data-dir DIR --file backup.json` back up and restore configuration (schedules, categories, plugins, API keys, settings) without history or logs; stop the daemon before import and restart afterwards. History retention is controlled by `list_row_max` and `job_data_expire_days`.
 
 ### Local API and MCP
 
