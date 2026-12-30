@@ -1,0 +1,60 @@
+// Script file loading shared by the desktop file picker and the MCP script_path bridge.
+namespace skcheduler.core
+
+pub const SCRIPT_FILE_MAX_BYTES: u64 = 1_048_576u64;
+
+/// Resolves a user-supplied script path. Absolute paths pass through; `~` and `~/...`
+/// expand against `home`; relative paths are rejected because the daemon and desktop
+/// may have different working directories.
+pub fn script_file_resolve(raw: str, home: str) -> Result<str, str> {
+    let t = raw.trim()
+    if t.is_empty() { return .Err("Script file path is required") }
+    if t == "~" {
+        if home.is_empty() { return .Err("Cannot expand ~ without HOME") }
+        return .Ok(home.clone())
+    }
+    if t.starts_with("~/") {
+        if home.is_empty() { return .Err("Cannot expand ~ without HOME") }
+        let rest = t[2u64..].clone()
+        if rest.is_empty() { return .Ok(home.clone()) }
+        return .Ok(std.path.join(home.clone(), rest))
+    }
+    if !t.starts_with("/") {
+        return .Err("Script file path must be absolute or start with ~/")
+    }
+    .Ok(t.clone())
+}
+
+/// Reads a UTF-8 script file up to SCRIPT_FILE_MAX_BYTES, normalizing CRLF to LF.
+/// Returns a description suitable for the UI and MCP tool error envelope.
+pub fn script_file_read(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { .. } => return .Err("Script file not found: $path"),
+    }
+    if st.kind is .Dir {
+        return .Err("Path is a directory, not a script file: $path")
+    }
+    if st.len > SCRIPT_FILE_MAX_BYTES {
+        return .Err("Script file is too large (limit 1048576 bytes): $path")
+    }
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return .Err("Cannot read script file: $path"),
+    }
+    if bytes.len() > SCRIPT_FILE_MAX_BYTES {
+        return .Err("Script file is too large (limit 1048576 bytes): $path")
+    }
+    if bytes.len() == 0u64 {
+        return .Err("Script file is empty: $path")
+    }
+    let has_nul = false
+    for i in 0..bytes.len() {
+        if bytes[i] == 0u8 { has_nul = true }
+    }
+    if has_nul {
+        return .Err("Script file contains NUL bytes: $path")
+    }
+    let text: str = try { std.bytes.to_str(bytes.view_of())? } catch {
+        std.Malformed { .. } => return .Err("Script file is not valid UTF-8 text: $path"),
+    }
+    .Ok(text.replace("\r\n", "\n"))
+}

@@ -65,7 +65,8 @@ fn list_row_style() -> ui.Style {
 
 pub fn draw(s: App, mut v: ui.View<Msg>) {
     let root_st = v.style(ui.Style { bg: .Some(c_canvas()) })
-    v.row("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+      v.row("frame", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         draw_sidebar(s, mut v)
         let div_st = v.style(ui.Style { bg: .Some(c_border_soft()) })
         v.rect("sidebar_divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: div_st })
@@ -105,6 +106,8 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
                 }
             })
         })
+      })
+      draw_script_picker(s, mut v)
     })
     v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, Msg.Refresh)
     v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, Msg.Refresh)

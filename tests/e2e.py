@@ -22,8 +22,8 @@ Scenarios
  12. API keys: restricted key denied run_event, reads allowed, delete/invalid
  13. real scheduler minute tick (skipped with --skip-schedule)
  14. persistence of events/history across daemon restart
- 15. MCP 2026-07-28: auth/origin/headers, discover, tools, CRUD, jobs, logs,
-     privileges
+ 15. MCP 2026-07-28: auth/origin/headers, discover, tools, CRUD including
+     script_path file loading, jobs, logs, privileges
  16. MCP client workflow using Blood's pkg/mcp/http (build/mcp-check)
 
 Usage:
@@ -1951,6 +1951,74 @@ def scenario_mcp(api, ctx):
     p4 = ev4.get("params")
     assert isinstance(p4, dict) and p4.get("script") == updated_script, (
         f"update_schedule params script not applied: {ev4!r}")
+
+    # 4a. script_path loads a shell script from a local file (create and update).
+    file_script_a = write_script(
+        ctx.scripts_dir / "mcp_from_file_a.sh",
+        f"echo MCP_FILE_A_{suffix}\n")
+    file_script_b = write_script(
+        ctx.scripts_dir / "mcp_from_file_b.sh",
+        f"echo MCP_FILE_B_{suffix}\n")
+    file_created = ok_tool("create_schedule", {
+        "title": f"MCP file script {suffix}",
+        "enabled": False,
+        "params": {"custom": "keep-me"},
+        "script_path": str(file_script_a),
+    })
+    file_eid = file_created.get("id")
+    assert isinstance(file_eid, str) and re.fullmatch(r"[0-9a-f]{8}",
+                                                      file_eid), (
+        f"create_schedule script_path id: {file_created!r}")
+    f_ev = ok_tool("get_schedule", {"id": file_eid}).get("event")
+    assert isinstance(f_ev, dict), f"get_schedule file script: {f_ev!r}"
+    f_params = f_ev.get("params")
+    assert isinstance(f_params, dict) \
+        and f_params.get("script") == f"echo MCP_FILE_A_{suffix}\n" \
+        and f_params.get("custom") == "keep-me", (
+            f"create_schedule script_path params: {f_ev!r}")
+    ok_tool("update_schedule", {
+        "id": file_eid, "script_path": str(file_script_b),
+    })
+    f_ev2 = ok_tool("get_schedule", {"id": file_eid}).get("event")
+    assert isinstance(f_ev2, dict), f"get_schedule file updated: {f_ev2!r}"
+    f_params2 = f_ev2.get("params")
+    assert isinstance(f_params2, dict) \
+        and f_params2.get("script") == f"echo MCP_FILE_B_{suffix}\n" \
+        and f_params2.get("custom") == "keep-me", (
+            f"update_schedule script_path params: {f_ev2!r}")
+    f_run = ok_tool("run_schedule", {"id": file_eid})
+    f_jid = f_run["ids"][0]
+    f_job = poll(
+        lambda: (lambda j: j if job_terminal(j) else None)(
+            ok_tool("get_job", {"id": f_jid}).get("job", {})),
+        15.0, 0.1, f"MCP file script job {f_jid} to finish")
+    assert str(f_job.get("status", "")).lower() == "complete", (
+        f"MCP file script job status: {f_job!r}")
+    f_log = ok_tool("get_job_log", {"id": f_jid}).get("log", "")
+    assert isinstance(f_log, str) and f"MCP_FILE_B_{suffix}" in f_log, (
+        f"MCP file script job log: {f_log!r}")
+    for label, tool_name, bad_args, want_code, needle in (
+        ("script_path conflict", "create_schedule",
+         {"title": f"file conflict {suffix}",
+          "params": {"script": "echo nope"},
+          "script_path": str(file_script_a)}, "validation", "not both"),
+        ("script_path relative", "create_schedule",
+         {"title": f"file relative {suffix}", "script_path": "relative.sh"},
+         "validation", "absolute"),
+        ("script_path missing", "create_schedule",
+         {"title": f"file missing {suffix}",
+          "script_path": str(ctx.scripts_dir / "does_not_exist.sh")},
+         "script_file", "not found"),
+        ("script_path directory", "create_schedule",
+         {"title": f"file directory {suffix}",
+          "script_path": str(ctx.scripts_dir)},
+         "script_file", "directory"),
+    ):
+        sc = err_tool(tool_name, bad_args)
+        assert sc.get("code") == want_code \
+            and needle in str(sc.get("description", "")), (
+                f"{label}: {sc!r}")
+    ok_tool("delete_schedule", {"id": file_eid})
 
     bad = err_tool("create_schedule", {
         "enabled": True,

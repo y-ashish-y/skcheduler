@@ -69,7 +69,7 @@ fn parse_config(args: Vec<str>) -> Config needs { std.sys.Env, std.sys.Fs } {
     cfg
 }
 
-fn run_ui(mut app: App) -> u8 needs { ui.WindowHost, http.Client } {
+fn run_ui(mut app: App) -> u8 needs { ui.WindowHost, http.Client, std.sys.Fs, std.sys.Env } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_quit_policy(.LastWindowClosed)

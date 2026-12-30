@@ -61,6 +61,12 @@ pub enum Msg {
     EditorScriptLine { index: u64, text: str }
     ScriptLineAdd
     ScriptLineRemove { index: u64 }
+    ScriptFileOpen
+    ScriptFileCancel
+    ScriptFileUp
+    ScriptFilePathEdit(str)
+    ScriptFileSubmit
+    ScriptFileEnter { index: u64 }
     EditorParamValue { index: u64, text: str }
     EditorParamKey { index: u64, text: str }
     EditorParamToggle { index: u64 }
@@ -167,6 +173,20 @@ pub struct EventEditor {
     pub error: str = ""
 }
 
+pub struct ScriptPickerEntry {
+    pub name: str = ""
+    pub path: str = ""
+    pub is_dir: bool = false
+}
+
+pub struct ScriptFilePicker {
+    pub open: bool = false
+    pub dir: str = ""
+    pub path_text: str = ""
+    pub entries: Vec<ScriptPickerEntry> = []
+    pub error: str = ""
+}
+
 pub struct CategoryForm {
     pub gen: u64 = 0u64
     pub id: str = ""
@@ -264,6 +284,7 @@ pub struct App {
     // editor
     pub editor_open: bool = false
     pub editor: EventEditor = EventEditor {}
+    pub script_picker: ScriptFilePicker = ScriptFilePicker {}
     // stats
     pub stats_event_id: str = ""
     pub stats: EventStatsData = EventStatsData {}
@@ -377,6 +398,139 @@ fn split_lines(text: str) -> Vec<str> {
     let out = text.split("\n")
     if out.len() == 0u64 { out.push("") }
     out
+}
+
+// ---- script file picker ----
+
+fn script_picker_kind(path: str, kind: std.sys.FileKind) -> std.sys.FileKind needs { std.sys.Fs } {
+    let out = kind
+    if kind is .Symlink {
+        out = try { std.sys.Fs.stat(path)?.kind } catch { _ => kind }
+    }
+    out
+}
+
+fn script_picker_before(a: ScriptPickerEntry, b: ScriptPickerEntry) -> bool {
+    if a.is_dir != b.is_dir { return a.is_dir }
+    let c = std.text.cmp(std.text.ascii_lower_str(a.name.clone()), std.text.ascii_lower_str(b.name.clone()))
+    c is .Less
+}
+
+fn script_picker_sort(mut entries: Vec<ScriptPickerEntry>) {
+    let i: u64 = 1u64
+    while i < entries.len() {
+        let cur = entries[i].clone()
+        let j = i
+        while j > 0u64 && script_picker_before(cur.clone(), entries[j - 1u64].clone()) {
+            entries[j] = entries[j - 1u64].clone()
+            j -= 1u64
+        }
+        entries[j] = cur
+        i += 1u64
+    }
+}
+
+fn script_picker_load_dir(mut app: App, raw_dir: str) needs { std.sys.Fs } {
+    let trimmed = raw_dir.trim()
+    let dir = if trimmed.is_empty() { "/".clone() } else { std.path.normalize(trimmed) }
+    let entries: Vec<ScriptPickerEntry> = []
+    let err = ""
+    let listed: Option<Vec<std.sys.DirEntry>> = try { Option.Some(std.sys.Fs.list(dir.clone())?) } catch { _ => Option.None }
+    match listed {
+        .Some(items) => {
+            for de in items {
+                if !de.name.starts_with(".") {
+                    let full = std.path.join(dir.clone(), de.name.clone())
+                    let kind = script_picker_kind(full.clone(), de.kind)
+                    let is_dir = kind is .Dir
+                    if is_dir || kind is .File {
+                        entries.push(ScriptPickerEntry { name: de.name.clone(), path: full, is_dir: is_dir })
+                    }
+                }
+            }
+            script_picker_sort(mut entries)
+        },
+        .None => { err = "Cannot open folder: ${dir}" }
+    }
+    app.script_picker.dir = dir.clone()
+    app.script_picker.path_text = dir.clone()
+    app.script_picker.entries = entries
+    app.script_picker.error = err
+}
+
+fn open_script_picker(mut app: App) needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let start = if app.script_picker.dir.len() > 0u64 {
+        app.script_picker.dir.clone()
+    } else if home.len() > 0u64 {
+        home
+    } else {
+        "/".clone()
+    }
+    app.script_picker.open = true
+    app.script_picker.error = ""
+    script_picker_load_dir(mut app, start)
+}
+
+fn close_script_picker(mut app: App) {
+    app.script_picker.open = false
+    app.script_picker.error = ""
+}
+
+fn script_picker_apply_file(mut app: App, path: str) needs { std.sys.Fs } {
+    match skcheduler.core.script_file_read(path) {
+        .Ok(text) => {
+            app.editor.script_lines = split_lines(text)
+            app.editor.error = ""
+            let name = try { std.path.file_name(path)? } catch { _ => path.clone() }
+            close_script_picker(mut app)
+            note_ok(mut app, "Loaded script from ${name}")
+        },
+        .Err(msg) => { app.script_picker.error = msg }
+    }
+}
+
+fn script_picker_open_path(mut app: App, path: str) needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try { Option.Some(std.sys.Fs.stat(path.clone())?) } catch { _ => Option.None }
+    match st {
+        .Some(info) => {
+            let kind = script_picker_kind(path.clone(), info.kind)
+            if kind is .Dir {
+                script_picker_load_dir(mut app, path)
+            } else if kind is .File {
+                script_picker_apply_file(mut app, path)
+            } else {
+                app.script_picker.error = "Not a regular file or folder: ${path}"
+            }
+        },
+        .None => { app.script_picker.error = "No such file or folder: ${path}" }
+    }
+}
+
+fn script_picker_submit(mut app: App) needs { std.sys.Env, std.sys.Fs } {
+    let raw = app.script_picker.path_text.clone()
+    let home = std.sys.Env.var("HOME") ?? ""
+    match skcheduler.core.script_file_resolve(raw, home) {
+        .Ok(path) => { script_picker_open_path(mut app, path) },
+        .Err(msg) => { app.script_picker.error = msg },
+    }
+}
+
+fn script_picker_enter(mut app: App, index: u64) needs { std.sys.Fs } {
+    if app.script_picker.entries.get_view(index) is .Some(en) {
+        let path = en.path.clone()
+        if en.is_dir {
+            script_picker_load_dir(mut app, path)
+        } else {
+            script_picker_apply_file(mut app, path)
+        }
+    }
+}
+
+fn script_picker_up(mut app: App) needs { std.sys.Fs } {
+    let dir = app.script_picker.dir.clone()
+    let parent = try { std.path.parent(dir.clone())? } catch { _ => dir.clone() }
+    script_picker_load_dir(mut app, parent)
 }
 
 fn params_have(params: Vec<ParamEdit>, id: str) -> bool {
@@ -1432,7 +1586,7 @@ fn save_settings(mut app: App) needs { http.Client } {
 
 // ---- update ----
 
-pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http.Client } {
+pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http.Client, std.sys.Fs, std.sys.Env } {
     match move msg {
         .Nav(screen) => {
             app.screen = screen
@@ -1620,6 +1774,12 @@ pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http
                 try { let _ = app.editor.script_lines.remove(index)? } catch { std.NotFound { .. } => () }
             }
         }
+        .ScriptFileOpen => { open_script_picker(mut app) }
+        .ScriptFileCancel => { close_script_picker(mut app) }
+        .ScriptFileUp => { script_picker_up(mut app) }
+        .ScriptFilePathEdit(text) => { app.script_picker.path_text = text }
+        .ScriptFileSubmit => { script_picker_submit(mut app) }
+        .ScriptFileEnter { index } => { script_picker_enter(mut app, index) }
         .EditorParamValue { index, text } => {
             if index < app.editor.params.len() { app.editor.params[index].value = text }
         }

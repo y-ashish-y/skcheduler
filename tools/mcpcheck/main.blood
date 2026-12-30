@@ -109,7 +109,7 @@ fn wait_job(mut c: mcp.http.Client, jid: str, want: Vec<str>) -> std.json.Value 
     fail CheckError { message: "job $jid did not reach expected status (last: ${final_status})" }
 }
 
-fn run_suite(mut c: mcp.http.Client) -> u64 needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { CheckError } {
+fn run_suite(mut c: mcp.http.Client, script_a: str, script_b: str, dir_path: str, bad_utf8: str) -> u64 needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { CheckError } {
     let t = Tally {}
 
     // 1. Modern 2026-07-28 negotiation and discovery.
@@ -179,6 +179,45 @@ fn run_suite(mut c: mcp.http.Client) -> u64 needs { http.Client, std.sys.Clock, 
     let _ = ok_tool(mut c, "update_schedule", "{\"id\":\"${eid}\",\"enabled\":true}")?
     let _ = ok_tool(mut c, "update_schedule", "{\"id\":\"${eid}\",\"params\":{\"script\":\"echo BLOOD_MCP_UPDATED é\"}}")?
 
+    // 4b. script_path: create/update a shell schedule from a local file path.
+    let file_created = ok_tool(mut c, "create_schedule", "{\"title\":\"Blood MCP file script\",\"params\":{\"custom\":\"keep\"},\"script_path\":\"${script_a}\"}")?
+    let fid = js(file_created.clone(), "id", "")
+    check(mut t, !fid.is_empty(), "create_schedule accepts script_path")?
+    let file_got = ok_tool(mut c, "get_schedule", "{\"id\":\"${fid}\"}")?
+    let file_params = jget(jget(file_got, "event"), "params")
+    check(mut t, js(file_params.clone(), "script", "") == "echo MCP_FILE_OK\n" && js(file_params, "custom", "") == "keep", "script_path loads file into params.script and preserves other params")?
+    let _ = ok_tool(mut c, "update_schedule", "{\"id\":\"${fid}\",\"script_path\":\"${script_b}\"}")?
+    let file_got2 = ok_tool(mut c, "get_schedule", "{\"id\":\"${fid}\"}")?
+    let file_params2 = jget(jget(file_got2, "event"), "params")
+    check(mut t, js(file_params2.clone(), "script", "") == "echo MCP_FILE_UPDATED\n" && js(file_params2, "custom", "") == "keep", "update_schedule script_path replaces the script and preserves existing params")?
+    let file_run = ok_tool(mut c, "run_schedule", "{\"id\":\"${fid}\"}")?
+    let fids = jget(file_run, "ids")
+    let fjid = ""
+    if fids.is_array() && fids.len() == 1u64 {
+        if fids.at_view(0) is .Some(first) {
+            if first.as_str() is .Some(s) { fjid = s.clone() }
+        }
+    }
+    if !fjid.starts_with("j") { fail CheckError { message: "file script run_schedule did not return a job id" } }
+    let fjob = wait_job(mut c, fjid.clone(), ["complete".clone(), "failed".clone(), "aborted".clone(), "launch_failure".clone()])?
+    let flog = js(ok_tool(mut c, "get_job_log", "{\"id\":\"${fjid}\"}")?, "log", "")
+    check(mut t, js(fjob, "status", "") == "complete" && flog.contains("MCP_FILE_UPDATED"), "job from script_path file runs and logs its output")?
+    let conflict = err_tool(mut c, "create_schedule", "{\"title\":\"file conflict\",\"params\":{\"script\":\"echo nope\"},\"script_path\":\"${script_a}\"}")?
+    check(mut t, js(conflict, "code", "") == "validation", "script_path rejects params.script together")?
+    let relative = err_tool(mut c, "create_schedule", "{\"title\":\"file relative\",\"script_path\":\"relative.sh\"}")?
+    check(mut t, js(relative, "code", "") == "validation", "script_path rejects relative paths")?
+    let missing = err_tool(mut c, "create_schedule", "{\"title\":\"file missing\",\"script_path\":\"${dir_path}/missing.sh\"}")?
+    check(mut t, js(missing, "code", "") == "script_file", "script_path reports a missing file")?
+    let directory = err_tool(mut c, "create_schedule", "{\"title\":\"file directory\",\"script_path\":\"${dir_path}\"}")?
+    check(mut t, js(directory, "code", "") == "script_file", "script_path rejects a directory")?
+    let not_utf8 = err_tool(mut c, "create_schedule", "{\"title\":\"file utf8\",\"script_path\":\"${bad_utf8}\"}")?
+    check(mut t, js(not_utf8, "code", "") == "script_file", "script_path rejects non-UTF-8 files")?
+    let http_plugin = err_tool(mut c, "create_schedule", "{\"title\":\"file http\",\"plugin\":\"http\",\"script_path\":\"${script_a}\"}")?
+    check(mut t, js(http_plugin, "code", "") == "validation", "script_path is limited to the shell plugin")?
+    let no_event = err_tool(mut c, "update_schedule", "{\"id\":\"ffffffff\",\"script_path\":\"${script_a}\"}")?
+    check(mut t, js(no_event, "code", "") == "no_such_event", "update_schedule script_path reports unknown schedules")?
+    let _ = ok_tool(mut c, "delete_schedule", "{\"id\":\"${fid}\"}")?
+
     // 5. Run with a rejected script override; poll status; read and page the log.
     let run = ok_tool(mut c, "run_schedule", "{\"id\":\"${eid}\",\"params\":{\"script\":\"echo SHOULD_NOT_RUN\"}}")?
     let ids = jget(run, "ids")
@@ -247,7 +286,35 @@ fn run_suite(mut c: mcp.http.Client) -> u64 needs { http.Client, std.sys.Clock, 
     t.count
 }
 
-fn run_client(url: str, key: str) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+fn td_join(td: std.test.TempDir, name: str) -> str {
+    match try td.join(name) {
+        .Ok(p) => p,
+        .Err(_) => "",
+    }
+}
+
+fn run_client(url: str, key: str) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let tmp_res = try std.r#test.TempDir.with_prefix("sk-mcpcheck")
+    let td = match tmp_res {
+        .Ok(t) => t,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("FAIL: could not create temp dir: $e")
+            return 1u8
+        },
+    }
+    defer std.test.TempDir.close_quiet(move td)
+    let script_a = td_join(td, "from_file.sh")
+    let script_b = td_join(td, "from_file_b.sh")
+    let bad_utf8 = td_join(td, "bad_utf8.sh")
+    let dir_path = td.path().clone()
+    let wrote_a = try { std.sys.write_text(script_a.clone(), "echo MCP_FILE_OK\n")?; true } catch { _ => false }
+    let wrote_b = try { std.sys.write_text(script_b.clone(), "echo MCP_FILE_UPDATED\n")?; true } catch { _ => false }
+    let bad_bytes: Vec<u8> = [0x66u8, 0xffu8, 0xfeu8]
+    let wrote_bad = try { std.sys.Fs.write(bad_utf8.clone(), bad_bytes)?; true } catch { _ => false }
+    if !(wrote_a && wrote_b && wrote_bad) {
+        std.sys.Stdio.eprintln("FAIL: could not write script_path test fixtures")
+        return 1u8
+    }
     let core_cfg = mcp.client.Client.Config {
         mode: .Modern,
         ..mcp.client.Client.Config.new("skcheduler-mcp-check", "1.0.0")
@@ -269,7 +336,7 @@ fn run_client(url: str, key: str) -> u8 needs { http.Client, std.sys.Clock, std.
         },
     }
     let count: u64 = try {
-        let n = run_suite(mut c)?
+        let n = run_suite(mut c, script_a, script_b, dir_path, bad_utf8)?
         mcp.http.Client.close(mut c)
         n
     } catch {

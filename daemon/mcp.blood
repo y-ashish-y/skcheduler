@@ -11,7 +11,7 @@ pub const MCP_LOG_PAGE_DEFAULT: u64 = 65_536u64
 pub const MCP_LOG_PAGE_MAX: u64 = 2_000_000u64
 pub const MCP_LIST_MAX: u64 = 1_000u64
 
-pub const MCP_INSTRUCTIONS: str = "skcheduler manages local scheduled tasks. A schedule is a task definition; a job is one run of a schedule. Use list_schedules and get_schedule to inspect schedules, create_schedule/update_schedule/delete_schedule to manage them, run_schedule to trigger one, list_jobs/get_job to find runs, get_job_log to read a run log (offset/limit paging), and abort_job to stop an active run. Shell scripts are passed in params.script. Timing accepts Cronicle dimensions or {crontab: '...'}; omit timing for on-demand only."
+pub const MCP_INSTRUCTIONS: str = "skcheduler manages local scheduled tasks. A schedule is a task definition; a job is one run of a schedule. Use list_schedules and get_schedule to inspect schedules, create_schedule/update_schedule/delete_schedule to manage them, run_schedule to trigger one, list_jobs/get_job to find runs, get_job_log to read a run log (offset/limit paging), and abort_job to stop an active run. Shell scripts are passed inline in params.script or loaded from a local file with script_path on create_schedule/update_schedule. Timing accepts Cronicle dimensions or {crontab: '...'}; omit timing for on-demand only."
 
 // JSON-RPC error for auth/rate-limit/internal failures raised before or outside pkg/mcp/http.
 // The official SDK's JSONRPCError model requires an id field (null when unknown).
@@ -69,7 +69,7 @@ priv fn mcp_write_ann(destructive: bool, idempotent: bool) -> mcp.Tool.Annotatio
 }
 
 priv fn mcp_schedule_fields() -> str {
-    r#""title":{"type":"string","minLength":1,"description":"Human-readable schedule title (required on create)."},"enabled":{"type":"boolean","description":"Whether the schedule fires on its timing (default true)."},"category":{"type":"string","description":"Category ID (default general)."},"plugin":{"type":"string","description":"Plugin ID (default shell; built-ins are shell and http)."},"timezone":{"type":"string","description":"IANA timezone name (default UTC)."},"timing":{"type":"object","description":"When to run. Omit for on-demand only; {} matches every minute. Provide either crontab or dimension arrays, not both.","properties":{"crontab":{"type":"string","description":"5-field crontab, e.g. 0 4 * * *."},"years":{"type":"array","items":{"type":"integer"}},"months":{"type":"array","items":{"type":"integer"}},"days":{"type":"array","items":{"type":"integer"}},"weekdays":{"type":"array","items":{"type":"integer"}},"hours":{"type":"array","items":{"type":"integer"}},"minutes":{"type":"array","items":{"type":"integer"}}},"additionalProperties":false},"params":{"type":"object","description":"Plugin parameters. For the shell plugin pass {\"script\":\"echo hello\"}; the HTTP plugin uses method/url/headers/data/timeout/follow_redirects.","additionalProperties":true},"notes":{"type":"string"},"target":{"type":"string"},"algo":{"type":"string"},"multiplex":{"type":"boolean"},"stagger":{"type":"integer","minimum":0},"catch_up":{"type":"boolean"},"detached":{"type":"boolean"},"queue":{"type":"boolean"},"queue_max":{"type":"integer","minimum":0},"max_children":{"type":"integer","minimum":0},"timeout":{"type":"integer","minimum":0,"description":"Job timeout in seconds; 0 means none."},"retries":{"type":"integer","minimum":0},"retry_delay":{"type":"integer","minimum":0},"chain":{"type":"string","description":"Schedule ID to run after success."},"chain_error":{"type":"string","description":"Schedule ID to run after failure."},"chain_disabled":{"type":"boolean"},"cpu_limit":{"type":"integer","minimum":0},"cpu_sustain":{"type":"integer","minimum":0},"memory_limit":{"type":"integer","minimum":0},"memory_sustain":{"type":"integer","minimum":0},"log_max_size":{"type":"integer","minimum":0},"web_hook":{"type":"string"},"notify_success":{"type":"string"},"notify_fail":{"type":"string"}"#
+    r#""title":{"type":"string","minLength":1,"description":"Human-readable schedule title (required on create)."},"enabled":{"type":"boolean","description":"Whether the schedule fires on its timing (default true)."},"category":{"type":"string","description":"Category ID (default general)."},"plugin":{"type":"string","description":"Plugin ID (default shell; built-ins are shell and http)."},"timezone":{"type":"string","description":"IANA timezone name (default UTC)."},"timing":{"type":"object","description":"When to run. Omit for on-demand only; {} matches every minute. Provide either crontab or dimension arrays, not both.","properties":{"crontab":{"type":"string","description":"5-field crontab, e.g. 0 4 * * *."},"years":{"type":"array","items":{"type":"integer"}},"months":{"type":"array","items":{"type":"integer"}},"days":{"type":"array","items":{"type":"integer"}},"weekdays":{"type":"array","items":{"type":"integer"}},"hours":{"type":"array","items":{"type":"integer"}},"minutes":{"type":"array","items":{"type":"integer"}}},"additionalProperties":false},"params":{"type":"object","description":"Plugin parameters. For the shell plugin pass {\"script\":\"echo hello\"} or use script_path; the HTTP plugin uses method/url/headers/data/timeout/follow_redirects.","additionalProperties":true},"script_path":{"type":"string","minLength":1,"description":"Path to a local UTF-8 script file (absolute or ~/..., max 1 MiB). For the shell plugin the daemon reads this file and sets params.script from its contents; cannot be combined with params.script."},"notes":{"type":"string"},"target":{"type":"string"},"algo":{"type":"string"},"multiplex":{"type":"boolean"},"stagger":{"type":"integer","minimum":0},"catch_up":{"type":"boolean"},"detached":{"type":"boolean"},"queue":{"type":"boolean"},"queue_max":{"type":"integer","minimum":0},"max_children":{"type":"integer","minimum":0},"timeout":{"type":"integer","minimum":0,"description":"Job timeout in seconds; 0 means none."},"retries":{"type":"integer","minimum":0},"retry_delay":{"type":"integer","minimum":0},"chain":{"type":"string","description":"Schedule ID to run after success."},"chain_error":{"type":"string","description":"Schedule ID to run after failure."},"chain_disabled":{"type":"boolean"},"cpu_limit":{"type":"integer","minimum":0},"cpu_sustain":{"type":"integer","minimum":0},"memory_limit":{"type":"integer","minimum":0},"memory_sustain":{"type":"integer","minimum":0},"log_max_size":{"type":"integer","minimum":0},"web_hook":{"type":"string"},"notify_success":{"type":"string"},"notify_fail":{"type":"string"}"#
 }
 
 pub fn mcp_schema_text(name: str) -> str {
@@ -114,8 +114,8 @@ pub fn mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
     let tools: Vec<mcp.Tool> = [
         mcp.Tool.new("list_schedules", "List schedules (tasks). Each schedule defines a plugin, params and optional timing. Returns event rows and pagination metadata.", mcp.Schema.parse(mcp_schema_text("list_schedules"))?).with_title("List schedules").with_annotations(mcp_read_ann()),
         mcp.Tool.new("get_schedule", "Get one schedule by ID, including its parameters, timing and active jobs.", mcp.Schema.parse(mcp_schema_text("get_schedule"))?).with_title("Get schedule").with_annotations(mcp_read_ann()),
-        mcp.Tool.new("create_schedule", "Create a schedule (task). For a shell task pass params.script. Omit timing for on-demand only, or pass timing.crontab / timing dimensions. Returns the new schedule ID.", mcp.Schema.parse(mcp_schema_text("create_schedule"))?).with_title("Create schedule").with_annotations(mcp_write_ann(false, false)),
-        mcp.Tool.new("update_schedule", "Modify a schedule by ID. Only the fields provided are changed; providing params replaces the whole params object. Use get_schedule first to preserve existing fields.", mcp.Schema.parse(mcp_schema_text("update_schedule"))?).with_title("Update schedule").with_annotations(mcp_write_ann(true, false)),
+        mcp.Tool.new("create_schedule", "Create a schedule (task). For a shell task pass params.script or script_path (a local script file to read). Omit timing for on-demand only, or pass timing.crontab / timing dimensions. Returns the new schedule ID.", mcp.Schema.parse(mcp_schema_text("create_schedule"))?).with_title("Create schedule").with_annotations(mcp_write_ann(false, false)),
+        mcp.Tool.new("update_schedule", "Modify a schedule by ID. Only the fields provided are changed; providing params replaces the whole params object. Use script_path to replace params.script from a local file while preserving other params. Use get_schedule first to preserve existing fields.", mcp.Schema.parse(mcp_schema_text("update_schedule"))?).with_title("Update schedule").with_annotations(mcp_write_ann(true, false)),
         mcp.Tool.new("delete_schedule", "Delete a schedule by ID. Fails if it still has active jobs.", mcp.Schema.parse(mcp_schema_text("delete_schedule"))?).with_title("Delete schedule").with_annotations(mcp_write_ann(true, false)),
         mcp.Tool.new("run_schedule", "Trigger a schedule immediately and return the new job ID(s). Poll get_job for status and get_job_log for output.", mcp.Schema.parse(mcp_schema_text("run_schedule"))?).with_title("Run schedule").with_annotations(mcp_write_ann(false, false)),
         mcp.Tool.new("list_jobs", "List recent completed job runs, newest first; optionally filter by schedule ID. Use get_job_log with a job ID to read output.", mcp.Schema.parse(mcp_schema_text("list_jobs"))?).with_title("List jobs").with_annotations(mcp_read_ann()),
@@ -253,11 +253,94 @@ pub fn mcp_result_from_value(value: std.json.Value, is_error: bool) -> mcp.Tool.
     }
 }
 
+priv fn mcp_existing_event(store: Shared<Mutex<SharedState>>, caller: ApiKey, id: str) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+    let q = std.json.object()
+    q.push("id", jstrv(id))
+    match dispatch_action("get_event".clone(), q.finish(), caller, store) {
+        .Ok(v) => .Ok(j_owned(v, "event", .Null)),
+        .Err(e) => .Err(e),
+    }
+}
+
+// Reads the optional script_path argument on create_schedule/update_schedule into params.script.
+// On update, existing plugin and non-script params are preserved when params is not supplied.
+pub fn mcp_apply_script_path(store: Shared<Mutex<SharedState>>, caller: ApiKey, name: str, args: std.json.Value) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+    if !(name == "create_schedule" || name == "update_schedule") { return .Ok(args.clone()) }
+    if !j_has(args.clone(), "script_path") { return .Ok(args.clone()) }
+
+    let is_update = name == "update_schedule"
+    let existing_event: std.json.Value = .Null
+    if is_update {
+        let id = j_str(args.clone(), "id", "")
+        match mcp_existing_event(store, caller.clone(), id) {
+            .Ok(ev) => { existing_event = ev }
+            .Err(e) => return .Err(e),
+        }
+    }
+
+    let plugin = if j_has(args.clone(), "plugin") {
+        j_str(args.clone(), "plugin", "")
+    } else if is_update {
+        j_str(existing_event.clone(), "plugin", "shell")
+    } else {
+        "shell".clone()
+    }
+    if plugin != "shell" {
+        return .Err(api_err("validation", "script_path is only supported for the shell plugin"))
+    }
+    let has_params = j_has(args.clone(), "params")
+    let arg_params = j_owned(args.clone(), "params", .Null)
+    if has_params && arg_params.is_object() && j_has(arg_params.clone(), "script") {
+        return .Err(api_err("validation", "Provide params.script or script_path, not both"))
+    }
+    let raw_path = j_str(args.clone(), "script_path", "")
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = match skcheduler.core.script_file_resolve(raw_path, home) {
+        .Ok(p) => p,
+        .Err(msg) => return .Err(api_err("validation", msg)),
+    }
+    let script = match skcheduler.core.script_file_read(path) {
+        .Ok(text) => text,
+        .Err(msg) => return .Err(api_err("script_file", msg)),
+    }
+
+    let base_params: std.json.Value = if has_params {
+        arg_params.clone()
+    } else if is_update {
+        j_owned(existing_event.clone(), "params", .Null)
+    } else {
+        .Null
+    }
+    let new_params = std.json.object()
+    if base_params is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != "script" {
+                new_params.push(keys[i].clone(), values[i].clone())
+            }
+        }
+    }
+    new_params.push("script", jstrv(script))
+    let merged = j_with(args.clone(), "params", new_params.finish())
+    let out = std.json.object()
+    if merged is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != "script_path" {
+                out.push(keys[i].clone(), values[i].clone())
+            }
+        }
+    }
+    .Ok(out.finish())
+}
+
 pub fn mcp_execute_tool(store: Shared<Mutex<SharedState>>, caller: ApiKey, name: str, arguments_raw: str) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
     let args = std.json.Value.parse(arguments_raw) ?? .Null
     let arg_err = mcp_validate_arguments(name, args.clone())
     if arg_err.len() > 0u64 { return mcp_result_from_value(err_json("validation", arg_err), true) }
-    let (action, input) = mcp_tool_action(name, args)
+    let prepared = match mcp_apply_script_path(store, caller.clone(), name.clone(), args.clone()) {
+        .Ok(v) => v,
+        .Err(e) => return mcp_result_from_value(err_json(e.code, e.description), true),
+    }
+    let (action, input) = mcp_tool_action(name, prepared)
     match dispatch_action(action, input, caller, store) {
         .Ok(v) => mcp_result_from_value(v, false),
         .Err(e) => mcp_result_from_value(err_json(e.code, e.description), true),
@@ -388,8 +471,14 @@ test "mcp tool catalog order, schemas and annotations" {
 }
 
 test "mcp argument validator enforces required, type, bounds and extra-field rules" {
+    assert mcp_schema_text("create_schedule").contains("\"script_path\"")
+    assert mcp_schema_text("update_schedule").contains("\"script_path\"")
     let ok_create = std.json.Value.parse(r#"{"title":"t","params":{"script":"echo hi"},"timing":{"hours":[1,2],"minutes":[0]}}"#) ?? .Null
     assert mcp_validate_arguments("create_schedule", ok_create).is_empty()
+    let ok_path = std.json.Value.parse(r#"{"title":"t","script_path":"/tmp/task.sh"}"#) ?? .Null
+    assert mcp_validate_arguments("create_schedule", ok_path).is_empty()
+    let empty_path = std.json.Value.parse(r#"{"title":"t","script_path":""}"#) ?? .Null
+    assert mcp_validate_arguments("create_schedule", empty_path).contains("at least 1")
     let bad_title = std.json.Value.parse(r#"{"title":5}"#) ?? .Null
     assert mcp_validate_arguments("create_schedule", bad_title).contains("must be a string")
     let bad_hour = std.json.Value.parse(r#"{"title":"t","timing":{"hours":["x"]}}"#) ?? .Null

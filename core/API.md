@@ -151,6 +151,22 @@ pub fn title_valid(title: str) -> bool
   (`random_id(0, 8) == "e220a839"`). For job ids: `"j"` + `random_id(seed, 10)`.
 - `title_valid`: non-empty after `trim()`, at most 255 UTF-8 bytes.
 
+### Script files
+
+```blood
+pub const SCRIPT_FILE_MAX_BYTES: u64 = 1_048_576u64;
+
+pub fn script_file_resolve(raw: str, home: str) -> Result<str, str>
+pub fn script_file_read(path: str) -> Result<str, str> needs { std.sys.Fs }
+```
+
+- `script_file_resolve`: trims the input; absolute paths pass through; `~` and `~/...` expand
+  against `home`; empty, relative paths and `~` without `home` return an error message.
+- `script_file_read`: validates the path exists, is not a directory, is non-empty, is at most
+  `SCRIPT_FILE_MAX_BYTES` bytes, contains no NUL bytes, and is valid UTF-8; normalizes CRLF to LF.
+  Errors are human-readable strings for the desktop picker and the MCP `script_path` tool error.
+- Shared by the desktop event-editor **Choose File** picker and the daemon MCP bridge.
+
 ## Usage examples
 
 Blood has no imports; name `skcheduler.core.*` directly. The package must depend on

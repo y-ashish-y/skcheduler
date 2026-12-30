@@ -1,0 +1,44 @@
+namespace skcheduler.core
+
+priv fn expect_ok(r: Result<str, str>) -> str {
+    match r {
+        .Ok(s) => s.clone(),
+        .Err(_) => { assert false; "" },
+    }
+}
+
+test "script_file_resolve expands home and rejects relative or empty paths" {
+    assert expect_ok(script_file_resolve("/tmp/tool.sh", "/home/u")) == "/tmp/tool.sh"
+    assert expect_ok(script_file_resolve("~/bin/tool.sh", "/home/u")) == "/home/u/bin/tool.sh"
+    assert expect_ok(script_file_resolve(" ~ ", "/home/u")) == "/home/u"
+    assert script_file_resolve("~", "").is_err()
+    assert script_file_resolve("tool.sh", "/home/u").is_err()
+    assert script_file_resolve("   ", "/home/u").is_err()
+}
+
+test "script_file_read validates size, UTF-8, NUL, emptiness and normalizes CRLF" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/good.sh", std.bytes.of_str("echo hi\r\necho bye\r\n"))?
+        assert expect_ok(script_file_read("/good.sh".clone())) == "echo hi\necho bye\n"
+
+        std.sys.Fs.write("/empty.sh", std.bytes.of_str(""))?
+        assert script_file_read("/empty.sh".clone()).is_err()
+
+        let bad_utf8: Vec<u8> = [0x66u8, 0x6fu8, 0x6fu8, 0xffu8, 0xfeu8]
+        std.sys.Fs.write("/bad_utf8.sh", bad_utf8)?
+        assert script_file_read("/bad_utf8.sh".clone()).is_err()
+
+        let nul_bytes: Vec<u8> = [101u8, 99u8, 104u8, 111u8, 0u8]
+        std.sys.Fs.write("/nul.sh", nul_bytes)?
+        assert script_file_read("/nul.sh".clone()).is_err()
+
+        std.sys.Fs.write("/big.sh", std.bytes.of_str(std.text.repeat("a", SCRIPT_FILE_MAX_BYTES + 1u64)))?
+        assert script_file_read("/big.sh".clone()).is_err()
+        std.sys.Fs.write("/limit.sh", std.bytes.of_str(std.text.repeat("a", SCRIPT_FILE_MAX_BYTES)))?
+        assert expect_ok(script_file_read("/limit.sh".clone())).len() == SCRIPT_FILE_MAX_BYTES
+
+        std.sys.Fs.make_dir_all("/adir")?
+        assert script_file_read("/adir".clone()).is_err()
+        assert script_file_read("/missing.sh".clone()).is_err()
+    }
+}

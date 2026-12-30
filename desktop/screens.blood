@@ -248,8 +248,11 @@ fn draw_editor_ui(s: App, mut v: ui.View<Msg>) {
                             }
                         }
                     })
-                    v.row("scriptbtn", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+                    v.row("scriptbtn", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
                         button(mut v, "addline", "Add Line", .Secondary, .Sm, .Some(Icon.Plus), "", false, Msg.ScriptLineAdd)
+                        button(mut v, "choose_script", "Choose File", .Secondary, .Sm, .Some(Icon.FileText), "", false, Msg.ScriptFileOpen)
+                        let hs = st_text(mut v, 11.5, ui.FACE_REGULAR, c_muted())
+                        v.text_box("filehint", "Load a script instead of typing it", .Fill, .Hug, hs)
                     })
                 }
                 if e.params.len() > 0u64 {
@@ -434,6 +437,105 @@ fn draw_event_stats_ui(s: App, mut v: ui.View<Msg>) {
                     }
                 }
             }
+        })
+    })
+}
+
+
+// ---- script file picker ----
+
+fn draw_script_picker(s: App, mut v: ui.View<Msg>) {
+    let p = s.script_picker
+    if !p.open { return }
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ui.Color.from_rgb(0x000000u32, 1.0).with_alpha(0.58))
+    })
+    v.stack("script_picker", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        let clear_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: clear_st })
+        v.on_click(Msg.ScriptFileCancel)
+        v.decorative()
+        v.col("center", ui.Box.fill(), |mut v| {
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("middle", ui.Box { h: .Hug, justify: .Center }, |mut v| {
+                let panel_st = v.style(ui.Style {
+                    overlay: true
+                    blocks_input: true
+                    bg: .Some(c_card())
+                    border_w: 1.0
+                    border: .Some(c_border_strong())
+                    radius: 12.0
+                    pad: ui.Insets.all(20.0)
+                    shadow_blur: 30.0
+                    shadow_dy: 12.0
+                    shadow_alpha: 0.45
+                })
+                v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: 660.0 }, h: .Hug, gap: 12.0 }, |mut v| {
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, Msg.ScriptFileCancel)
+                    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+                        icon(mut v, "ic", Icon.FileText, 18.0, c_accent_ink())
+                        v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                            let ts = v.style(ui.Style {
+                                font: ui.Font { letter_spacing: -0.2, ..ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
+                                color: .Some(c_text())
+                            })
+                            v.text("title", "Choose a script file", ts)
+                            let ss = st_text(mut v, 12.0, ui.FACE_REGULAR, c_text2())
+                            v.text_box("sub", "Browse folders or type a path. Selecting a UTF-8 text file loads it into the script editor (up to 1 MiB).", .Fill, .Hug, ss)
+                        })
+                        button(mut v, "close", "", .Ghost, .Xs, .Some(Icon.X), "", false, Msg.ScriptFileCancel)
+                    })
+                    v.row("pathrow", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .End }, |mut v| {
+                        v.col("pathcol", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                            lfield(mut v, "f_path", "Path (folder or script file)", p.path_text, |move txt| .ScriptFilePathEdit(move txt))
+                        })
+                        button(mut v, "up", "Up", .Secondary, .Sm, .Some(Icon.ArrowLeft), "", false, Msg.ScriptFileUp)
+                        button(mut v, "go", "Open", .Primary, .Sm, .Some(Icon.Check), "", false, Msg.ScriptFileSubmit)
+                    })
+                    if p.error.len() > 0u64 {
+                        error_callout(mut v, "pick_err", "Could not load script", p.error)
+                    }
+                    let list_st = v.style(ui.Style {
+                        pad: ui.Insets.all(4.0)
+                        radius: 8.0
+                        bg: .Some(c_input())
+                        border_w: 1.0
+                        border: .Some(c_border_soft())
+                    })
+                    v.scroll("entries", ui.Box { w: .Fill, h: .Fixed { pt: 300.0 }, style: list_st, gap: 2.0 }, |mut v| {
+                        if p.entries.len() == 0u64 {
+                            let ns = st_text(mut v, 12.0, ui.FACE_REGULAR, c_muted())
+                            v.text_box("empty", "This folder has no files or subfolders.", .Fill, .Hug, ns)
+                        }
+                        for i in 0..p.entries.len() {
+                            if p.entries.get_view(i) is .Some(en) {
+                                let row_st = v.style(ui.Style {
+                                    pad: ui.Insets.xy(10.0, 0.0)
+                                    radius: 6.0
+                                    bg: .Some(ui.Color.clear())
+                                    hover_bg: .Some(c_hover())
+                                    transition: fast()
+                                })
+                                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 9.0, style: row_st }, |mut v| {
+                                    v.on_click(Msg.ScriptFileEnter { index: i })
+                                    icon(mut v, "ic", if en.is_dir { Icon.FolderKanban } else { Icon.FileText }, 15.0, if en.is_dir { c_accent_ink() } else { c_text2() })
+                                    v.text_box("name", en.name, .Fill, .Hug, st_text(mut v, 12.5, ui.FACE_REGULAR, c_text()))
+                                    v.text("kind", if en.is_dir { "folder" } else { "file" }, st_mono(mut v, 11.0, c_muted()))
+                                })
+                            }
+                        }
+                    })
+                    v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                        let hs = st_text(mut v, 11.5, ui.FACE_REGULAR, c_muted())
+                        v.text_box("hint", "Click a folder to open it or a file to load it into the script.", .Fill, .Hug, hs)
+                        button(mut v, "cancel", "Cancel", .Ghost, .Sm, .None, "", false, Msg.ScriptFileCancel)
+                    })
+                })
+            })
+            v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
         })
     })
 }
