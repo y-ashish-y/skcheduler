@@ -1,8 +1,8 @@
 namespace skcheduler.daemon
 
-// Local MCP 2026-07-28 endpoint (stateless Streamable HTTP, JSON responses).
-// The protocol state machine and tool catalog are Blood's `pkg/mcp`; this file is the thin
-// HTTP transport (headers, Origin, auth, rate limit) plus the bridge into dispatch_action.
+// Local MCP 2026-07-28 endpoint. Protocol handling, Streamable HTTP validation, sessions and
+// route registration come from Blood's pkg/mcp + pkg/mcp/http (ModernOnly era); this file keeps
+// the skcheduler tool catalog, argument validation, auth/rate limit and dispatch bridge.
 
 pub const MCP_PROTOCOL_VERSION: str = "2026-07-28"
 pub const MCP_RATE_LIMIT: u64 = 300u64
@@ -13,104 +13,17 @@ pub const MCP_LIST_MAX: u64 = 1_000u64
 
 pub const MCP_INSTRUCTIONS: str = "skcheduler manages local scheduled tasks. A schedule is a task definition; a job is one run of a schedule. Use list_schedules and get_schedule to inspect schedules, create_schedule/update_schedule/delete_schedule to manage them, run_schedule to trigger one, list_jobs/get_job to find runs, get_job_log to read a run log (offset/limit paging), and abort_job to stop an active run. Shell scripts are passed in params.script. Timing accepts Cronicle dimensions or {crontab: '...'}; omit timing for on-demand only."
 
-// ---- transport helpers (pure, unit tested) ----
-
-pub fn mcp_ascii_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    let i: u64 = 0
-    while i < s.len() {
-        let b = s.byte(i)
-        if b >= 65u8 && b <= 90u8 { out.push_byte(b + 32u8) } else { out.push_byte(b) }
-        i += 1u64
-    }
-    out.into_str_lossy()
-}
-
-pub fn mcp_content_type_ok(ct: str) -> bool {
-    let t = mcp_ascii_lower(ct.trim())
-    t == "application/json" || t.starts_with("application/json;")
-}
-
-pub fn mcp_accept_ok(accept: str) -> bool {
-    let t = mcp_ascii_lower(accept)
-    t.contains("application/json") || t.contains("application/*") || t.contains("*/*")
-}
-
-pub fn mcp_origin_allowed(origin: str) -> bool {
-    let o = origin.trim()
-    let prefixes: [str; 6] = [
-        "http://localhost".clone(), "https://localhost".clone(),
-        "http://127.0.0.1".clone(), "https://127.0.0.1".clone(),
-        "http://[::1]".clone(), "https://[::1]".clone(),
-    ]
-    for prefix in prefixes {
-        if o == prefix { return true }
-        if o.starts_with(prefix) && o.len() > prefix.len() {
-            if o.byte(prefix.len()) != 58u8 { continue }
-            let i = prefix.len() + 1u64
-            if i >= o.len() { continue }
-            let digits = true
-            while i < o.len() {
-                let b = o.byte(i)
-                if b < 48u8 || b > 57u8 { digits = false; break }
-                i += 1u64
-            }
-            if digits { return true }
-        }
-    }
-    false
-}
-
-pub fn mcp_id_usable(id: std.json.Value) -> bool {
-    id.as_str().is_some() || id.as_i64().is_some() || id.as_u64().is_some()
-}
-
-// JSON-RPC error with an explicit id (null when the id could not be determined; the official
-// SDK's JSONRPCError model requires the field).
-pub fn mcp_error_json_data(id: std.json.Value, code: i32, message: str, data: std.json.Value) -> str {
+// JSON-RPC error for auth/rate-limit/internal failures raised before or outside pkg/mcp/http.
+// The official SDK's JSONRPCError model requires an id field (null when unknown).
+pub fn mcp_error_json(code: i32, message: str) -> str {
     let o = std.json.object()
     o.push("jsonrpc", jstrv("2.0"))
-    if mcp_id_usable(id.clone()) { o.push("id", id.clone()) } else { o.push("id", .Null) }
+    o.push("id", .Null)
     let e = std.json.object()
     e.push("code", ji64v(code.to_i64()))
     e.push("message", jstrv(message))
-    if !data.is_null() { e.push("data", data) }
     o.push("error", e.finish())
     o.finish().encode()
-}
-
-pub fn mcp_error_json_id(id: std.json.Value, code: i32, message: str) -> str {
-    mcp_error_json_data(id, code, message, .Null)
-}
-
-pub fn mcp_error_json(code: i32, message: str) -> str {
-    mcp_error_json_id(.Null, code, message)
-}
-
-pub fn mcp_unsupported_version_json(id: std.json.Value, requested: str) -> str {
-    let d = std.json.object()
-    let supported: Vec<std.json.Value> = [jstrv(MCP_PROTOCOL_VERSION)]
-    d.push("supported", j_array(supported))
-    d.push("requested", jstrv(requested))
-    mcp_error_json_data(id, -32022, "Unsupported protocol version", d.finish())
-}
-
-// Returns "" when the mirrored HTTP headers match the JSON-RPC body, else the HeaderMismatch detail.
-// Mcp-Name is only compared when the body carries a string tool name; otherwise pkg/mcp reports
-// the missing/invalid tool name itself (-32602).
-pub fn mcp_mirror_error(method: str, tool_name: str, meta_version: str, header_version: str, header_method: str, header_name: str) -> str {
-    let hv = header_version.trim()
-    if hv.is_empty() { return "Missing MCP-Protocol-Version header" }
-    if hv != meta_version { return "Header mismatch: MCP-Protocol-Version header value '$hv' does not match body value '$meta_version'" }
-    let hm = header_method.trim()
-    if hm.is_empty() { return "Missing Mcp-Method header" }
-    if hm != method { return "Header mismatch: Mcp-Method header value '$hm' does not match body value '$method'" }
-    if method == "tools/call" && !tool_name.is_empty() {
-        let hn = header_name.trim()
-        if hn.is_empty() { return "Missing Mcp-Name header" }
-        if hn != tool_name { return "Header mismatch: Mcp-Name header value '$hn' does not match body value '$tool_name'" }
-    }
-    ""
 }
 
 // Fixed-window request limiter. Returns (window_start_ms, count, allowed).
@@ -120,56 +33,6 @@ pub fn mcp_rate_step(now_ms: u64, window_ms: u64, count: u64, limit: u64) -> (u6
     }
     if count >= limit { return (window_ms, count, false) }
     (window_ms, count + 1u64, true)
-}
-
-// Maps a JSON-RPC response error body to the HTTP status required by the 2026-07-28 transport.
-// Unlisted errors (including -32603) stay HTTP 200 JSON-RPC errors, as in the reference SDK.
-pub fn mcp_status_for_body(body: str) -> u16 {
-    let v = std.json.Value.parse(body) ?? .Null
-    if v.get_view("error") is .Some(err) {
-        let code = j_i64(err, "code", 0)
-        if code == -32601 { return 404u16 }
-        if code == -32700 || code == -32600 || code == -32602 || code == -32020 || code == -32021 || code == -32022 {
-            return 400u16
-        }
-        return 200u16
-    }
-    200u16
-}
-
-// pkg/mcp also knows the legacy handshake revisions; this HTTP endpoint serves only
-// 2026-07-28, so server/discover must advertise only that revision. Structural (not textual)
-// rewrite so tool result data can never be altered.
-priv fn mcp_restrict_discover_result(move item: std.json.Value) -> std.json.Value {
-    if item is .Object { keys, values } {
-        let ro = std.json.object()
-        for j in 0..keys.len() {
-            if keys[j] == "supportedVersions" {
-                let only: Vec<std.json.Value> = [jstrv(MCP_PROTOCOL_VERSION)]
-                ro.push("supportedVersions", j_array(only))
-            } else {
-                ro.push(keys[j].clone(), values[j].clone())
-            }
-        }
-        return ro.finish()
-    }
-    item
-}
-
-pub fn mcp_restrict_discover_versions(body: str) -> str {
-    let v = std.json.Value.parse(body) ?? .Null
-    if v is .Object { keys, values } {
-        let out = std.json.object()
-        for i in 0..keys.len() {
-            if keys[i] == "result" && values[i].is_object() {
-                out.push("result", mcp_restrict_discover_result(values[i].clone()))
-            } else {
-                out.push(keys[i].clone(), values[i].clone())
-            }
-        }
-        return out.finish().encode()
-    }
-    body.clone()
 }
 
 pub fn mcp_runtime_json(port: u16) -> str needs { std.sys.Process } {
@@ -261,14 +124,6 @@ pub fn mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
         mcp.Tool.new("abort_job", "Abort an active job or remove a queued job by ID.", mcp.Schema.parse(mcp_schema_text("abort_job"))?).with_title("Abort job").with_annotations(mcp_write_ann(true, false)),
     ]
     mcp.Catalog.new(tools: move tools)?
-}
-
-priv fn mcp_new_session() -> mcp.Session fails { mcp.Error } {
-    let cfg = mcp.Session.Config {
-        instructions: .Some(MCP_INSTRUCTIONS.clone()),
-        ..mcp.Session.Config.new("skcheduler", "0.1.0")
-    }
-    mcp.Session.new(move cfg, mcp_catalog()?)?
 }
 
 // ---- argument validation against the advertised schema (pkg/mcp delegates this to callers) ----
@@ -384,17 +239,17 @@ pub fn mcp_tool_action(name: str, args: std.json.Value) -> (str, std.json.Value)
 }
 
 pub fn mcp_result_from_value(value: std.json.Value, is_error: bool) -> mcp.Tool.Result {
-    let obj_opt: Option<mcp.JsonObject> = try { Option.Some(mcp.JsonObject.from_value(value)?) } catch { _ => Option.None }
-    match obj_opt {
-        .Some(obj) => {
-            let text = obj.as_str().to_owned()
+    let text = value.encode()
+    let json_opt: Option<mcp.JsonValue> = try { Option.Some(mcp.JsonValue.from_value(value)?) } catch { _ => Option.None }
+    match json_opt {
+        .Some(jv) => {
             if is_error {
-                mcp.Tool.Result { content: [mcp.Content.Text { text }], structured: .Some(obj), status: .Error }
+                mcp.Tool.Result { content: [mcp.Content.Text { text }], structured: .Some(jv), status: .Error }
             } else {
-                mcp.Tool.Result { content: [mcp.Content.Text { text }], structured: .Some(obj), status: .Ok }
+                mcp.Tool.Result { content: [mcp.Content.Text { text }], structured: .Some(jv), status: .Ok }
             }
         },
-        .None => mcp.Tool.Result.error(if is_error { "Tool failed and the error was not a JSON object" } else { "Tool result was not a JSON object" }),
+        .None => mcp.Tool.Result.error(if is_error { "Tool failed and the error was not valid JSON" } else { "Tool result was not valid JSON" }),
     }
 }
 
@@ -409,7 +264,29 @@ pub fn mcp_execute_tool(store: Shared<Mutex<SharedState>>, caller: ApiKey, name:
     }
 }
 
-// ---- HTTP ----
+// ---- HTTP adapter over pkg/mcp/http ----
+
+priv fn mcp_new_session() -> mcp.Session fails { mcp.Error } {
+    let cfg = mcp.Session.Config {
+        instructions: .Some(MCP_INSTRUCTIONS.clone()),
+        ..mcp.Session.Config.new("skcheduler", "0.1.0")
+    }
+    mcp.Session.new(move cfg, mcp_catalog()?)?
+}
+
+priv fn mcp_http_server() -> Option<mcp.http.Server> {
+    let cat_opt: Option<mcp.Catalog> = try { Option.Some(mcp_catalog()?) } catch { _ => Option.None }
+    let catalog = match cat_opt { .Some(c) => c, .None => return .None }
+    let session_cfg = mcp.Session.Config {
+        instructions: .Some(MCP_INSTRUCTIONS.clone()),
+        ..mcp.Session.Config.new("skcheduler", "0.1.0")
+    }
+    let cfg = mcp.http.Server.Config {
+        session: session_cfg,
+        era: .ModernOnly,
+    }
+    try { Option.Some(mcp.http.Server.new(move cfg, move catalog)?) } catch { _ => Option.None }
+}
 
 priv fn mcp_json_response(status: u16, move body: str) -> http.Response {
     http.Response.text(status, move body).with_content_type("application/json")
@@ -419,31 +296,25 @@ priv fn mcp_resp_error(status: u16, code: i32, message: str) -> http.Response {
     mcp_json_response(status, mcp_error_json(code, message))
 }
 
-priv fn mcp_resp_error_id(status: u16, id: std.json.Value, code: i32, message: str) -> http.Response {
-    mcp_json_response(status, mcp_error_json_id(id, code, message))
-}
-
 priv fn mcp_unauthorized() -> http.Response {
     mcp_resp_error(401u16, -32001, "Unauthorized: provide a valid skcheduler API key via Authorization: Bearer or X-API-Key").with_header("WWW-Authenticate", "Bearer realm=\"skcheduler\"")
 }
 
-priv fn mcp_session_reply(mut sess: mcp.Session, is_discover: bool, is_notification: bool) -> http.Response {
-    let outs = sess.take_outbound()
-    if outs.len() == 0u64 {
-        if is_notification { return http.Response.empty(202u16) }
-        return mcp_resp_error(500u16, -32603, "No MCP response was generated")
-    }
-    let raw_text = std.bytes.to_str(outs[0].bytes.view_of()) ?? ""
-    let text = if is_discover { mcp_restrict_discover_versions(raw_text) } else { raw_text }
-    let status = mcp_status_for_body(text)
-    mcp_json_response(status, move text)
-}
-
-pub fn mcp_handle(req: http.Request, store: Shared<Mutex<SharedState>>) -> http.Response needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
-    // Origin validation (DNS rebinding protection).
-    let origin: str = req.header("Origin") ?? ""
-    if origin.len() > 0 && !mcp_origin_allowed(origin) {
-        return mcp_resp_error(403u16, -32000, "Forbidden origin")
+pub fn mcp_handle(req: http.Request, store: Shared<Mutex<SharedState>>) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, std.sys.Process, std.sys.Env } {
+    // GET/DELETE (and any non-POST method registered on /mcp) are handled by the MCP server's
+    // ModernOnly mode, which returns 405 with Allow: POST without requiring auth.
+    if !(req.method() is .Post) {
+        let srv = match mcp_http_server() {
+            .Some(s) => s,
+            .None => return mcp_resp_error(500u16, -32603, "Failed to initialize MCP server"),
+        }
+        let outcome_opt: Option<mcp.http.Outcome> = try { Option.Some(srv.handle_http(req)?) } catch { _ => Option.None }
+        let outcome = match outcome_opt {
+            .Some(o) => o,
+            .None => return mcp_resp_error(500u16, -32603, "MCP request handling failed"),
+        }
+        let mcp.http.Outcome { response, event: _, stream_id: _, session_id: _, closed_streams: _ } = move outcome
+        return srv.finish_http_response(move response)
     }
 
     // API key auth: Authorization: Bearer (preferred) or X-API-Key. Query keys are not accepted.
@@ -468,129 +339,26 @@ pub fn mcp_handle(req: http.Request, store: Shared<Mutex<SharedState>>) -> http.
         return mcp_resp_error(429u16, -32000, "Rate limit exceeded").with_header("Retry-After", "60")
     }
 
-    // Streamable HTTP content negotiation: JSON request bodies, JSON responses (no SSE).
-    let content_type: str = req.header("Content-Type") ?? ""
-    if !mcp_content_type_ok(content_type) {
-        return mcp_resp_error(415u16, -32600, "Content-Type must be application/json")
+    let srv = match mcp_http_server() {
+        .Some(s) => s,
+        .None => return mcp_resp_error(500u16, -32603, "Failed to initialize MCP server"),
     }
-    let accept: str = req.header("Accept") ?? ""
-    if !mcp_accept_ok(accept) {
-        return mcp_resp_error(406u16, -32600, "Not Acceptable: client must accept application/json")
+    let outcome_opt: Option<mcp.http.Outcome> = try { Option.Some(srv.handle_http(req)?) } catch { _ => Option.None }
+    let outcome = match outcome_opt {
+        .Some(o) => o,
+        .None => return mcp_resp_error(500u16, -32603, "MCP request handling failed"),
     }
-
-    let body_text = std.bytes.to_str(req.body_bytes()) ?? ""
-    let parsed: std.json.Value = if body_text.len() > 0 { std.json.Value.parse(body_text) ?? .Null } else { .Null }
-
-    // Invalid JSON, batches and non-object JSON-RPC frames are left to the MCP package for
-    // proper JSON-RPC parse/invalid-request errors.
-    if !parsed.is_object() {
-        let sess = try { mcp_new_session()? } catch { _ => return mcp_resp_error(500u16, -32603, "Failed to initialize MCP session") }
-        let _ = sess.feed(req.body_bytes())
-        return mcp_session_reply(mut sess, false, false)
-    }
-
-    // JSON-RPC envelope checks before the modern request ladder.
-    let id_present = j_has(parsed.clone(), "id")
-    let id_val = j_owned(parsed.clone(), "id", .Null)
-    if j_str(parsed.clone(), "jsonrpc", "") != "2.0" {
-        let echo_id: std.json.Value = if id_present && mcp_id_usable(id_val.clone()) { id_val.clone() } else { .Null }
-        return mcp_resp_error_id(400u16, echo_id, -32600, "Invalid Request: jsonrpc must be \"2.0\"")
-    }
-    if id_present && !mcp_id_usable(id_val.clone()) {
-        return mcp_resp_error_id(400u16, .Null, -32600, "Invalid Request: id must be a string or integer")
-    }
-    let is_notification = !id_present
-    let err_id: std.json.Value = if is_notification { .Null } else { id_val.clone() }
-
-    let method = j_str(parsed.clone(), "method", "")
-    if method.len() == 0 {
-        let sess = try { mcp_new_session()? } catch { _ => return mcp_resp_error(500u16, -32603, "Failed to initialize MCP session") }
-        let _ = sess.feed(req.body_bytes())
-        return mcp_session_reply(mut sess, false, is_notification)
-    }
-
-    // Every request/notification must carry the modern _meta pair. Missing/invalid _meta is
-    // checked before mirrored headers so clients get -32602 for incomplete metadata.
-    let params_v = j_owned(parsed.clone(), "params", .Null)
-    if !params_v.is_object() {
-        return mcp_resp_error_id(400u16, err_id, -32602, "Missing or invalid params object (including params._meta)")
-    }
-    let meta_v = j_owned(params_v.clone(), "_meta", .Null)
-    if !meta_v.is_object() || !j_has(meta_v.clone(), "io.modelcontextprotocol/protocolVersion") {
-        return mcp_resp_error_id(400u16, err_id, -32602, "Missing params._meta[\"io.modelcontextprotocol/protocolVersion\"]")
-    }
-    let meta_ver_owned = j_owned(meta_v.clone(), "io.modelcontextprotocol/protocolVersion", .Null)
-    let meta_version: str = match meta_ver_owned {
-        .Str { value } => value.clone(),
-        _ => return mcp_resp_error_id(400u16, err_id, -32602, "params._meta[\"io.modelcontextprotocol/protocolVersion\"] must be a string"),
-    }
-    let caps_v = j_owned(meta_v.clone(), "io.modelcontextprotocol/clientCapabilities", .Null)
-    if !caps_v.is_object() {
-        return mcp_resp_error_id(400u16, err_id, -32602, "Missing or invalid params._meta[\"io.modelcontextprotocol/clientCapabilities\"]")
-    }
-
-    let tool_name = if method == "tools/call" { j_str(params_v.clone(), "name", "") } else { "" }
-    let header_version: str = req.header("MCP-Protocol-Version") ?? ""
-    let header_method: str = req.header("Mcp-Method") ?? ""
-    let header_name: str = req.header("Mcp-Name") ?? ""
-    let mirror_err = mcp_mirror_error(method, tool_name, meta_version, header_version, header_method, header_name)
-    if mirror_err.len() > 0 {
-        return mcp_resp_error_id(400u16, err_id, -32020, mirror_err)
-    }
-    if meta_version != MCP_PROTOCOL_VERSION {
-        return mcp_json_response(400u16, mcp_unsupported_version_json(err_id, meta_version))
-    }
-
-    // A fresh Session per request keeps the HTTP endpoint stateless.
-    let sess = try { mcp_new_session()? } catch { _ => return mcp_resp_error(500u16, -32603, "Failed to initialize MCP session") }
-    let ev = sess.feed(req.body_bytes())
-    match move ev {
-        .Some(.CallTool(call)) => {
+    let mcp.http.Outcome { response, event, stream_id, session_id: _, closed_streams: _ } = move outcome
+    if event is .Some(.CallTool { call }) {
+        if stream_id is .Some(sid) {
             let result = mcp_execute_tool(store, caller.clone(), call.name.clone(), call.arguments_raw.clone())
-            let _ = sess.reply_tool(call.id, move result)
-        },
-        _ => (),
+            let _ = srv.reply_tool(sid, move result)
+        }
     }
-    mcp_session_reply(mut sess, method == "server/discover", is_notification)
+    srv.finish_http_response(move response)
 }
 
-test "mcp origin accepts only loopback origins" {
-    assert mcp_origin_allowed("http://localhost")
-    assert mcp_origin_allowed("http://localhost:6274")
-    assert mcp_origin_allowed("http://127.0.0.1:3013")
-    assert mcp_origin_allowed("https://127.0.0.1:8443")
-    assert mcp_origin_allowed("http://[::1]:3013")
-    assert !mcp_origin_allowed("https://evil.example")
-    assert !mcp_origin_allowed("http://localhost.evil.example")
-    assert !mcp_origin_allowed("http://127.0.0.1:3013/path")
-    assert !mcp_origin_allowed("null")
-}
-
-test "mcp content negotiation helpers" {
-    assert mcp_content_type_ok("application/json")
-    assert mcp_content_type_ok("Application/JSON; charset=utf-8")
-    assert !mcp_content_type_ok("text/plain")
-    assert !mcp_content_type_ok("")
-    assert mcp_accept_ok("application/json")
-    assert mcp_accept_ok("application/json, text/event-stream")
-    assert mcp_accept_ok("application/*")
-    assert mcp_accept_ok("*/*")
-    assert !mcp_accept_ok("text/event-stream")
-    assert !mcp_accept_ok("")
-}
-
-test "mcp mirror header validation catches missing and mismatched mirrors" {
-    assert mcp_mirror_error("tools/list", "", "2026-07-28", "2026-07-28", "tools/list", "") == ""
-    assert mcp_mirror_error("tools/call", "get_job", "2026-07-28", "2026-07-28", "tools/call", "get_job") == ""
-    assert mcp_mirror_error("tools/list", "", "2026-07-28", "", "tools/list", "").contains("Missing MCP-Protocol-Version")
-    assert mcp_mirror_error("tools/list", "", "2026-07-28", "2025-11-25", "tools/list", "").contains("does not match")
-    assert mcp_mirror_error("tools/list", "", "2026-07-28", "2026-07-28", "", "").contains("Missing Mcp-Method")
-    assert mcp_mirror_error("tools/list", "", "2026-07-28", "2026-07-28", "tools/call", "").contains("does not match")
-    assert mcp_mirror_error("tools/call", "get_job", "2026-07-28", "2026-07-28", "tools/call", "").contains("Missing Mcp-Name")
-    assert mcp_mirror_error("tools/call", "get_job", "2026-07-28", "2026-07-28", "tools/call", "get_schedule").contains("does not match")
-    // Absent/invalid body name is pkg/mcp's -32602, not a header mismatch.
-    assert mcp_mirror_error("tools/call", "", "2026-07-28", "2026-07-28", "tools/call", "") == ""
-}
+// ---- tests ----
 
 test "mcp fixed-window rate limiter resets and enforces the limit" {
     let (w1, c1, ok1) = mcp_rate_step(1_000u64, 0u64, 0u64, 2u64)
@@ -601,61 +369,6 @@ test "mcp fixed-window rate limiter resets and enforces the limit" {
     assert !ok3 && w3 == 1_000u64 && c3 == 2u64
     let (w4, c4, ok4) = mcp_rate_step(61_000u64, w3, c3, 2u64)
     assert ok4 && w4 == 61_000u64 && c4 == 1u64
-}
-
-test "mcp error envelopes include id and unsupported versions list only 2026-07-28" {
-    let e1 = mcp_error_json(-32602, "Invalid params")
-    let v1 = std.json.Value.parse(e1) ?? .Null
-    assert j_owned(v1, "id", .Null).is_null()
-    let e2 = mcp_error_json_id(jstrv("abc"), -32020, "Header mismatch")
-    let v2 = std.json.Value.parse(e2) ?? .Null
-    assert j_str(v2, "id", "") == "abc"
-    let e3 = mcp_unsupported_version_json(ju64v(7u64), "1900-01-01")
-    let v3 = std.json.Value.parse(e3) ?? .Null
-    assert j_u64(v3.clone(), "id", 0) == 7u64
-    let err = j_owned(v3, "error", .Null)
-    assert j_i64(err.clone(), "code", 0) == -32022
-    let data = j_owned(err, "data", .Null)
-    assert j_str(data.clone(), "requested", "") == "1900-01-01"
-    let sup = j_owned(data, "supported", .Null)
-    assert sup.len() == 1u64
-    match sup.at_view(0) {
-        .Some(x) => assert x.as_str() == .Some("2026-07-28"),
-        .None => assert false,
-    }
-}
-
-test "mcp response status mapping follows 2026-07-28 transport rules" {
-    assert mcp_status_for_body(r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete"}}"#) == 200u16
-    assert mcp_status_for_body(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#) == 404u16
-    assert mcp_status_for_body(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params"}}"#) == 400u16
-    assert mcp_status_for_body(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"Unsupported protocol version"}}"#) == 400u16
-    assert mcp_status_for_body(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal error"}}"#) == 200u16
-    assert mcp_status_for_body("not json") == 200u16
-}
-
-test "mcp discover rewrite changes only the result version list" {
-    let sess = mcp_new_session()?
-    let req = r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
-    let _ = sess.feed(req)
-    let outs = sess.take_outbound()
-    let raw = std.bytes.to_str(outs[0].bytes.view_of()) ?? ""
-    let fixed = mcp_restrict_discover_versions(raw)
-    let v = std.json.Value.parse(fixed) ?? .Null
-    let res = j_owned(v, "result", .Null)
-    let sv = j_owned(res, "supportedVersions", .Null)
-    assert sv.len() == 1u64
-    match sv.at_view(0) {
-        .Some(x) => assert x.as_str() == .Some("2026-07-28"),
-        .None => assert false,
-    }
-    // Rewriting is structural: unrelated keys in the discover result survive.
-    assert j_str(res.clone(), "resultType", "") == "complete"
-    assert j_has(res.clone(), "instructions")
-    assert j_has(res.clone(), "_meta")
-    // Non-discover bodies are never passed through this helper by the transport; a body without
-    // a result object is returned as-is.
-    assert mcp_restrict_discover_versions(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601}}"#) == r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601}}"#
 }
 
 test "mcp tool catalog order, schemas and annotations" {
@@ -748,7 +461,6 @@ test "mcp unknown tool is an invalid-params protocol error" {
     let _ = sess.feed(req)
     let outs = sess.take_outbound()
     let text = std.bytes.to_str(outs[0].bytes.view_of()) ?? ""
-    assert mcp_status_for_body(text) == 400u16
     let v = std.json.Value.parse(text) ?? .Null
     let err = j_owned(v, "error", .Null)
     assert j_i64(err, "code", 0) == -32602

@@ -5,6 +5,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$here"
 ./scripts/blood-ui.sh build skcheduler.daemon.main -o build/skchedulerd
 ./scripts/blood-ui.sh build skcheduler.desktop.main -o build/skcheduler
+./scripts/blood-ui.sh build skcheduler.mcpcheck.main -o build/mcp-check
 
 name=skcheduler-linux-x86_64
 out="dist/$name"
@@ -12,6 +13,7 @@ rm -rf "$out"
 mkdir -p "$out/bin" "$out/lib"
 cp build/skchedulerd "$out/bin/skchedulerd.bin"
 cp build/skcheduler "$out/bin/scheduler.bin"
+cp build/mcp-check "$out/bin/mcp-check"
 cp "$HOME/.local/wgpu-native/lib/libwgpu_native.so" "$out/lib/libwgpu_native.so"
 
 cat > "$out/bin/skcheduler" <<'LAUNCHER'

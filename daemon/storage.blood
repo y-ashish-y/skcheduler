@@ -68,7 +68,7 @@ pub fn meta_del(key: str) needs { sql.Db } fails { sql.Error } {
 }
 
 test "record store round-trips and overwrites" {
-    provide { sql.sqlite.Memory, std.sys.Clock.Live } {
+    provide { sql.sqlite.Memory, std.sys.Clock.Live, std.sys.Random.Live } {
         store_init()?
         store_put("event", "e1", "{\"id\":\"e1\"}")?
         store_put("event", "e1", "{\"id\":\"e1\",\"title\":\"changed\"}")?

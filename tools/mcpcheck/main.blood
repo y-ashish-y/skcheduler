@@ -1,0 +1,308 @@
+namespace skcheduler.mcpcheck
+
+// Pure-Blood MCP 2026-07-28 client check for skcheduler's /mcp endpoint.
+// Uses Blood's own pkg/mcp/http.Client (no Python MCP SDK) to exercise discover, tools,
+// schedule CRUD, run/log polling, validation errors, abort and delete against a live daemon.
+
+pub struct CheckError {
+    pub message: str
+}
+
+pub struct Tally {
+    pub count: u64 = 0
+}
+
+fn arg_value(args: Vec<str>, flag: str) -> str {
+    let i: u64 = 0
+    while i + 1u64 < args.len() {
+        if args[i] == flag { return args[i + 1u64].clone() }
+        i += 1u64
+    }
+    ""
+}
+
+fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(x) => x.to_owned(),
+        .None => .Null,
+    }
+}
+
+fn js(v: std.json.Value, key: str, fallback: str) -> str {
+    let x = jget(v, key)
+    if x.as_str() is .Some(s) { return s.clone() }
+    fallback.clone()
+}
+
+fn ji(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    let x = jget(v, key)
+    if x.as_i64() is .Some(n) { return n }
+    if x.as_u64() is .Some(n) { return n.to_i64() }
+    fallback
+}
+
+fn check(mut t: Tally, cond: bool, label: str) needs { std.sys.Stdio } fails { CheckError } {
+    if !cond { fail CheckError { message: label.clone() } }
+    t.count += 1u64
+    let _ = try { std.sys.Stdio.write_out("PASS  ${t.count} ${label}\n")?; true } catch { _ => false }
+}
+
+fn result_json(result: mcp.client.ToolResult) -> std.json.Value fails { CheckError } {
+    match result.structured {
+        .Some(jv) => {
+            let text = jv.as_str().to_owned()
+            let v = std.json.Value.parse(text) ?? .Null
+            if v.is_null() { fail CheckError { message: "tool result structuredContent was not valid JSON".clone() } }
+            v
+        },
+        .None => fail CheckError { message: "tool result is missing structuredContent".clone() },
+    }
+}
+
+fn call_result(mut c: mcp.http.Client, name: str, args_raw: str) -> mcp.client.ToolResult needs { http.Client, std.sys.Clock } fails { CheckError } {
+    let obj = match try mcp.JsonObject.parse(args_raw) {
+        .Ok(o) => o,
+        .Err(e) => fail CheckError { message: "bad arguments JSON for $name: ${e.message}" },
+    }
+    let outcome = match try c.call_tool(name.clone(), .Some(obj)) {
+        .Ok(o) => o,
+        .Err(e) => fail CheckError { message: "tools/call $name failed: $e" },
+    }
+    match move outcome {
+        .Complete { result } => result,
+        .InputRequired { .. } => fail CheckError { message: "tools/call $name requested input" },
+        .Other { result_type, .. } => fail CheckError { message: "tools/call $name returned unexpected resultType ${result_type}" },
+    }
+}
+
+fn ok_tool(mut c: mcp.http.Client, name: str, args_raw: str) -> std.json.Value needs { http.Client, std.sys.Clock } fails { CheckError } {
+    let result = call_result(mut c, name, args_raw)?
+    if result.is_error { fail CheckError { message: "tools/call $name returned isError=true" } }
+    let v = result_json(result)?
+    let code = ji(v.clone(), "code", -1)
+    if code != 0 { fail CheckError { message: "tools/call $name returned code $code" } }
+    v
+}
+
+fn err_tool(mut c: mcp.http.Client, name: str, args_raw: str) -> std.json.Value needs { http.Client, std.sys.Clock } fails { CheckError } {
+    let result = call_result(mut c, name, args_raw)?
+    if !result.is_error { fail CheckError { message: "tools/call $name should have returned isError=true" } }
+    let v = result_json(result)?
+    if js(v.clone(), "code", "").is_empty() { fail CheckError { message: "tools/call $name error missing code" } }
+    if js(v.clone(), "description", "").is_empty() { fail CheckError { message: "tools/call $name error missing description" } }
+    v
+}
+
+fn wait_job(mut c: mcp.http.Client, jid: str, want: Vec<str>) -> std.json.Value needs { http.Client, std.sys.Clock } fails { CheckError } {
+    let args = "{\"id\":\"${jid}\"}"
+    let job: std.json.Value = .Null
+    let tries: u64 = 0
+    while tries < 200u64 {
+        let sc = ok_tool(mut c, "get_job", args.clone())?
+        job = jget(sc, "job")
+        let status = js(job.clone(), "status", "")
+        if want.contains(status) { return job }
+        std.time.sleep(std.time.millis(50))
+        tries += 1u64
+    }
+    let final_status = js(job, "status", "missing")
+    fail CheckError { message: "job $jid did not reach expected status (last: ${final_status})" }
+}
+
+fn run_suite(mut c: mcp.http.Client) -> u64 needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { CheckError } {
+    let t = Tally {}
+
+    // 1. Modern 2026-07-28 negotiation and discovery.
+    check(mut t, c.protocol_version() == .Some("2026-07-28"), "Blood client negotiated MCP 2026-07-28")?
+    check(mut t, c.session_id() is .None, "modern session carries no Mcp-Session-Id")?
+    let disc = match try c.discover() {
+        .Ok(d) => d,
+        .Err(e) => fail CheckError { message: "server/discover failed: $e" },
+    }
+    let si_ok = match disc.server_info {
+        .Some(info) => info.name == "skcheduler" && info.version == "0.1.0",
+        .None => false,
+    }
+    check(mut t, si_ok, "serverInfo is skcheduler 0.1.0")?
+    check(mut t, disc.supported_versions == ["2026-07-28"], "server/discover lists only 2026-07-28")?
+    check(mut t, disc.instructions is .Some(_), "server/discover includes instructions")?
+
+    // 2. Tool catalog is exactly the 10 expected skcheduler tools.
+    let tools = match try c.list_tools() {
+        .Ok(ts) => ts,
+        .Err(e) => fail CheckError { message: "tools/list failed: $e" },
+    }
+    let expected: Vec<str> = [
+        "list_schedules".clone(), "get_schedule".clone(), "create_schedule".clone(),
+        "update_schedule".clone(), "delete_schedule".clone(), "run_schedule".clone(),
+        "list_jobs".clone(), "get_job".clone(), "get_job_log".clone(), "abort_job".clone(),
+    ]
+    let names: Vec<str> = []
+    let schemas_ok = true
+    for tool in tools {
+        names.push(tool.name.clone())
+        if tool.input_schema.as_str().len() < 2u64 { schemas_ok = false }
+    }
+    check(mut t, names == expected, "tools/list returns exactly the 10 expected tools in order")?
+    check(mut t, schemas_ok, "every tool carries an inputSchema")?
+
+    // 3. Schema validation returns an isError tool result.
+    let bad_args = err_tool(mut c, "get_schedule", "{\"id\":123}")?
+    check(mut t, js(bad_args, "code", "") == "validation", "invalid tool arguments return validation errors")?
+
+    // 4. Create -> list -> get -> update.
+    let created = ok_tool(mut c, "create_schedule", r#"{"title":"Blood MCP check","plugin":"shell","params":{"script":"echo BLOOD_MCP_OK é"},"notes":"created by Blood MCP client"}"#)?
+    let eid = js(created.clone(), "id", "")
+    check(mut t, !eid.is_empty(), "create_schedule returns a schedule id")?
+
+    let listed = ok_tool(mut c, "list_schedules", "{\"limit\":100,\"offset\":0}")?
+    let rows = jget(listed, "rows")
+    let found = false
+    if rows.is_array() {
+        for i in 0..rows.len() {
+            if rows.at_view(i) is .Some(row) {
+                if js(row.to_owned(), "id", "") == eid { found = true }
+            }
+        }
+    }
+    check(mut t, found, "list_schedules includes the created schedule")?
+
+    let got = ok_tool(mut c, "get_schedule", "{\"id\":\"${eid}\"}")?
+    let ev = jget(got, "event")
+    let params = jget(ev.clone(), "params")
+    check(mut t, js(ev, "title", "") == "Blood MCP check" && js(params, "script", "").contains("BLOOD_MCP_OK"), "get_schedule returns the saved script")?
+
+    let _ = ok_tool(mut c, "update_schedule", "{\"id\":\"${eid}\",\"title\":\"Blood MCP check updated\",\"notes\":\"updated via Blood\",\"enabled\":false}")?
+    let got2 = ok_tool(mut c, "get_schedule", "{\"id\":\"${eid}\"}")?
+    let ev2 = jget(got2, "event")
+    check(mut t, js(ev2.clone(), "title", "") == "Blood MCP check updated" && js(ev2, "notes", "") == "updated via Blood", "update_schedule changes title and notes")?
+    let _ = ok_tool(mut c, "update_schedule", "{\"id\":\"${eid}\",\"enabled\":true}")?
+    let _ = ok_tool(mut c, "update_schedule", "{\"id\":\"${eid}\",\"params\":{\"script\":\"echo BLOOD_MCP_UPDATED é\"}}")?
+
+    // 5. Run with a rejected script override; poll status; read and page the log.
+    let run = ok_tool(mut c, "run_schedule", "{\"id\":\"${eid}\",\"params\":{\"script\":\"echo SHOULD_NOT_RUN\"}}")?
+    let ids = jget(run, "ids")
+    let jid = ""
+    if ids.is_array() && ids.len() == 1u64 {
+        if ids.at_view(0) is .Some(first) {
+            if first.as_str() is .Some(s) { jid = s.clone() }
+        }
+    }
+    check(mut t, jid.starts_with("j"), "run_schedule returns a job id")?
+    if !jid.starts_with("j") { fail CheckError { message: "run_schedule did not return a job id" } }
+
+    let job = wait_job(mut c, jid.clone(), ["complete".clone(), "failed".clone(), "aborted".clone(), "launch_failure".clone()])?
+    check(mut t, js(job.clone(), "status", "") == "complete" && ji(job, "code", -1) == 0, "job completes with code 0")?
+
+    let log_sc = ok_tool(mut c, "get_job_log", "{\"id\":\"${jid}\"}")?
+    let log = js(log_sc.clone(), "log", "")
+    let size = ji(log_sc.clone(), "size", -1)
+    check(mut t, log.contains("BLOOD_MCP_UPDATED") && log.contains("é") && !log.contains("SHOULD_NOT_RUN"), "job log has script output and ignored the run script override")?
+    check(mut t, size == log.len().to_i64(), "get_job_log size matches log bytes")?
+
+    let page = ok_tool(mut c, "get_job_log", "{\"id\":\"${jid}\",\"offset\":0,\"limit\":10}")?
+    let chunk = js(page.clone(), "log", "")
+    check(mut t, !chunk.is_empty() && chunk.len() <= 10u64 && ji(page, "size", -1) == size, "get_job_log honors offset/limit paging")?
+    let bad_limit = err_tool(mut c, "get_job_log", "{\"id\":\"${jid}\",\"limit\":0}")?
+    check(mut t, js(bad_limit, "code", "") == "validation", "get_job_log rejects limit 0")?
+
+    let jobs_sc = ok_tool(mut c, "list_jobs", "{\"event_id\":\"${eid}\",\"limit\":5}")?
+    let jrows = jget(jobs_sc, "rows")
+    let job_found = false
+    if jrows.is_array() {
+        for i in 0..jrows.len() {
+            if jrows.at_view(i) is .Some(row) {
+                if js(row.to_owned(), "id", "") == jid { job_found = true }
+            }
+        }
+    }
+    check(mut t, job_found, "list_jobs(event_id) includes the job")?
+
+    let missing_log = err_tool(mut c, "get_job_log", "{\"id\":\"j0000000000\"}")?
+    check(mut t, js(missing_log, "code", "") == "no_such_job", "unknown job log is a no_such_job tool error")?
+
+    // 6. Delete removes the schedule.
+    let _ = ok_tool(mut c, "delete_schedule", "{\"id\":\"${eid}\"}")?
+    let gone = err_tool(mut c, "get_schedule", "{\"id\":\"${eid}\"}")?
+    check(mut t, js(gone, "code", "") == "no_such_event", "deleted schedule returns no_such_event")?
+
+    // 7. abort_job stops an active run.
+    let abort_created = ok_tool(mut c, "create_schedule", r#"{"title":"Blood MCP abort check","plugin":"shell","params":{"script":"sleep 30"}}"#)?
+    let aid = js(abort_created, "id", "")
+    let abort_run = ok_tool(mut c, "run_schedule", "{\"id\":\"${aid}\"}")?
+    let aids = jget(abort_run, "ids")
+    let ajid = ""
+    if aids.is_array() && aids.len() == 1u64 {
+        if aids.at_view(0) is .Some(first) {
+            if first.as_str() is .Some(s) { ajid = s.clone() }
+        }
+    }
+    if !ajid.starts_with("j") { fail CheckError { message: "abort run_schedule did not return a job id" } }
+    let _ = wait_job(mut c, ajid.clone(), ["active".clone()])?
+    let _ = ok_tool(mut c, "abort_job", "{\"id\":\"${ajid}\"}")?
+    let aborted = wait_job(mut c, ajid.clone(), ["aborted".clone(), "complete".clone(), "failed".clone()])?
+    check(mut t, js(aborted, "status", "") == "aborted", "abort_job stops an active job")?
+    let _ = ok_tool(mut c, "delete_schedule", "{\"id\":\"${aid}\"}")?
+
+    t.count
+}
+
+fn run_client(url: str, key: str) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+    let core_cfg = mcp.client.Client.Config {
+        mode: .Modern,
+        ..mcp.client.Client.Config.new("skcheduler-mcp-check", "1.0.0")
+    }
+    let cfg = mcp.http.Client.Config {
+        endpoint: url.clone(),
+        client: core_cfg,
+        bearer: .Some(key.clone()),
+        retry: mcp.client.RetryPolicy.disabled(),
+        startup_timeout: .Some(std.time.seconds(10)),
+        read_timeout: .Some(std.time.seconds(10)),
+        list_all_timeout: .Some(std.time.seconds(10)),
+    }
+    let c = match try mcp.http.Client.connect(cfg) {
+        .Ok(c) => c,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("FAIL: MCP connect failed: $e")
+            return 1u8
+        },
+    }
+    let count: u64 = try {
+        let n = run_suite(mut c)?
+        mcp.http.Client.close(mut c)
+        n
+    } catch {
+        CheckError { message } => {
+            std.sys.Stdio.eprintln("FAIL: $message")
+            return 1u8
+        },
+    }
+    let _ = try { std.sys.Stdio.write_out("PASS: Blood MCP client check (${count} checks)\n")?; true } catch { _ => false }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup } {
+        let args = std.os.args()
+        let url = arg_value(args.clone(), "--url")
+        let key = arg_value(args.clone(), "--key")
+        if url.is_empty() || key.is_empty() {
+            std.sys.Stdio.eprintln("usage: mcp-check --url http://127.0.0.1:PORT/mcp --key API_KEY")
+            return 2u8
+        }
+        let core_cfg = mcp.client.Client.Config {
+            mode: .Modern,
+            ..mcp.client.Client.Config.new("skcheduler-mcp-check", "1.0.0")
+        }
+        let probe_cfg = mcp.http.Client.Config {
+            endpoint: url.clone(),
+            client: core_cfg,
+            bearer: .Some(key.clone()),
+        }
+        let fetch_cfg = probe_cfg.client_fetch_config()
+        provide { http.ClientFetch(fetch_cfg) } {
+            run_client(url, key)
+        }
+    }
+}

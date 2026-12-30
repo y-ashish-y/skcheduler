@@ -9,5 +9,8 @@
     "clone_in_loop",
     "swappable_str_params",
     "bool_param_flag"
+  ],
+  "affine": [
+    "skcheduler.mcpcheck.Tally"
   ]
 }

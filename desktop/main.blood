@@ -136,7 +136,7 @@ fn print_usage() needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { ui.WindowHost, std.sys.Host, http.DnsLookup, tls.Disabled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let args = std.os.args()
         let help = false
         for a in args {

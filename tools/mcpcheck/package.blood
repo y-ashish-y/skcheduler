@@ -1,0 +1,12 @@
+Package {
+    name: "skcheduler.mcpcheck"
+    entry: "skcheduler.mcpcheck.main"
+    caps: [.Clock, .Fs, .Net, .Process, .Env, .Stdio, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.client", source: .Blood }
+        Dep { name: "mcp.http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

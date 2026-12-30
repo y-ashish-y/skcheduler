@@ -30,7 +30,7 @@ See [docs/architecture.md](docs/architecture.md) for data formats, the API contr
 
 ## Build on Linux
 
-Requirements: Clang 19+ (`clang-21` works), Vulkan runtime, Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig development packages, `bubblewrap`, and `curl` at runtime (HTTP plugin, webhooks, SMTP). `wgpu-native` v29 is installed by the setup script.
+Requirements: Blood 0.0.28 (pinned by `workspace.blood`), Clang 19+ (`clang-21` works), Vulkan runtime, Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig development packages, `bubblewrap`, and `curl` at runtime (HTTP plugin, webhooks, SMTP). `wgpu-native` v29 is installed by the setup script.
 
 ```sh
 ./scripts/setup-linux-ui.sh
@@ -45,6 +45,7 @@ Manual builds:
 ./scripts/blood-ui.sh pkg lock
 ./scripts/blood-ui.sh build skcheduler.daemon.main -o build/skchedulerd
 ./scripts/blood-ui.sh build skcheduler.desktop.main -o build/skcheduler
+./scripts/blood-ui.sh build skcheduler.mcpcheck.main -o build/mcp-check
 ```
 
 ## Run
@@ -75,9 +76,9 @@ If `--api-key` is omitted the desktop reads `<data-dir>/ui.key`. When the daemon
 
 ## MCP for agents
 
-`skchedulerd` exposes a local MCP endpoint at `POST http://127.0.0.1:<port>/mcp` (MCP **2026-07-28**, stateless Streamable HTTP, JSON responses, no sessions/SSE; `GET`/`DELETE` return 405). The port is whichever the daemon chose — the launcher tries 3012–3023, default 3012. On start (first tick after binding) the daemon atomically writes `<data-dir>/runtime.json` with `version`, `pid`, `port`, `api_url`, `mcp_url` and `protocol_version` (no API key) so agents can discover it.
+`skchedulerd` exposes a local MCP endpoint at `POST http://127.0.0.1:<port>/mcp`, implemented with Blood 0.0.28's own `pkg/mcp` + `pkg/mcp/http` packages (MCP **2026-07-28**, stateless Streamable HTTP, JSON responses, no sessions/SSE; `GET`/`DELETE` return 405). The port is whichever the daemon chose — the launcher tries 3012–3023, default 3012. On start (first tick after binding) the daemon atomically writes `<data-dir>/runtime.json` with `version`, `pid`, `port`, `api_url`, `mcp_url` and `protocol_version` (no API key) so agents can discover it.
 
-Auth uses the same API keys: `Authorization: Bearer <key>` (preferred, e.g. from `<data-dir>/ui.key`) or `X-API-Key`; key privileges are enforced by the existing action handlers. Missing/invalid key returns 401. Loopback only; a present `Origin` must be loopback (`localhost`, `127.0.0.1`, `[::1]`) else 403; no CORS; 300 requests/minute per daemon (429 beyond that). Older handshake-era MCP versions (2025-06-18 / 2025-11-25) are not supported over HTTP.
+Requests use `Content-Type: application/json` and `Accept: application/json, text/event-stream`. Auth uses the same API keys: `Authorization: Bearer <key>` (preferred, e.g. from `<data-dir>/ui.key`) or `X-API-Key`; key privileges are enforced by the existing action handlers. Missing/invalid key returns 401. Loopback only; a present `Origin` must be loopback (`localhost`, `127.0.0.1`, `[::1]`) else 403; no CORS; 300 requests/minute per daemon (429 beyond that). Older handshake-era MCP versions (2025-06-18 / 2025-11-25) are not supported over HTTP.
 
 ```json
 {
@@ -93,21 +94,23 @@ Auth uses the same API keys: `Authorization: Bearer <key>` (preferred, e.g. from
 
 Tools (10): `list_schedules`, `get_schedule`, `create_schedule`, `update_schedule`, `delete_schedule`, `run_schedule`, `list_jobs`, `get_job`, `get_job_log`, `abort_job`. Schedules are tasks/events; jobs are runs. Shell scripts go in `params.script`; timing accepts Cronicle timing dimensions or `{"crontab":"..."}`. `get_job_log` pages with `offset`/`limit` (default 64 KiB, max 2 MB, UTF-8-boundary safe). Typical flow: `list_schedules` → `get_schedule` → `create_schedule`/`update_schedule`/`delete_schedule`; `run_schedule` → `get_job` until terminal → `get_job_log`; `list_jobs` for recent runs. Only schedule/job/log tools are exposed (no settings, API keys, plugins or categories).
 
-This is a skcheduler local automation feature, not xyOps. Verify the endpoint with the official MCP Python SDK:
+This is a skcheduler local automation feature, not xyOps. Verify a running endpoint with the pure-Blood MCP client check (built on Blood's `pkg/mcp/http.Client`, also included in the bundle as `bin/mcp-check`):
 
 ```sh
-uv tool run --from uv==0.14.0 uv run --python 3.15.3 --with mcp==2.4.1 tests/mcp_sdk_check.py
+./scripts/blood-ui.sh build skcheduler.mcpcheck.main -o build/mcp-check
+./build/mcp-check --url "http://127.0.0.1:3013/mcp" --key "$(cat "$HOME/.local/share/skcheduler/ui.key")"
 ```
 
 ## Test
 
 ```sh
-./scripts/blood-ui.sh test core daemon desktop
+./scripts/blood-ui.sh build skcheduler.mcpcheck.main -o build/mcp-check
+./scripts/blood-ui.sh test core daemon desktop tools/mcpcheck
 python3 tests/e2e.py                  # full suite, includes one real minute tick (~40s)
 python3 tests/e2e.py --skip-schedule  # faster, skips the real minute tick
 ```
 
-`tests/e2e.py` is a stdlib-only black-box suite. It starts the compiled `skchedulerd` against a temporary data dir and exercises auth, event CRUD/validation, shell and JSON plugins, retries/chains, timeout process-tree kill, abort, concurrency/queue/flush, webhook headers, scheduler state, API key privileges, real-minute scheduling, restart persistence and the local MCP endpoint. It reports 15/15 passing.
+`tests/e2e.py` is a stdlib-only black-box suite. It starts the compiled `skchedulerd` against a temporary data dir and exercises auth, event CRUD/validation, shell and JSON plugins, retries/chains, timeout process-tree kill, abort, concurrency/queue/flush, webhook headers, scheduler state, API key privileges, real-minute scheduling, restart persistence and the local MCP endpoint. Scenario 16 runs `build/mcp-check` (Blood `pkg/mcp/http.Client`) against the live daemon, so build it first via `scripts/build-linux.sh` or the manual command above. It reports 16/16 passing.
 
 Other CLI helpers:
 

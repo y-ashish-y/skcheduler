@@ -86,13 +86,13 @@ pub fn lookup_caller(store: Shared<Mutex<SharedState>>, key: str) -> Option<ApiK
     })
 }
 
-pub layer Api(store: Shared<Mutex<SharedState>>): http.App needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+pub layer Api(store: Shared<Mutex<SharedState>>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, std.sys.Process, std.sys.Env } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/app/{action}/v1", 0u32)?
         b.add(.Post, "/api/app/{action}/v1", 1u32)?
         b.add(.Get, "/api/app/{action}", 2u32)?
         b.add(.Post, "/api/app/{action}", 3u32)?
-        b.add(.Post, "/mcp", 4u32)?
+        mcp.http.register_routes(mut b, "/mcp", 4u32, 5u32, 6u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -105,7 +105,7 @@ pub layer Api(store: Shared<Mutex<SharedState>>): http.App needs { std.sys.Fs, s
             }
             return res
         }
-        if req.route_id == 4u32 { return mcp_handle(req, store) }
+        if req.route_id >= 4u32 && req.route_id <= 6u32 { return mcp_handle(req, store) }
         let action: str = req.param(0) ?? ""
         if action.len() == 0 { return api_404() }
         let query: str = std.bytes.to_str(req.query()) ?? ""

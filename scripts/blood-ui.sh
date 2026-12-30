@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run Blood from the repo with wgpu-native visible at /usr/local/include|lib.
 #
-# Blood 0.0.26 confines external C package includes and only trusts a fixed set of
+# Blood confines external C package includes and only trusts a fixed set of
 # system roots (/usr/include, /usr/local/include, ...). If wgpu-native is installed
 # system-wide this just runs blood. Otherwise it runs blood inside a private bwrap
 # namespace that overlays the unpacked wgpu-native onto /usr/local/include and

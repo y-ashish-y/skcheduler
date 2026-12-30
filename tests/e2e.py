@@ -19,11 +19,12 @@ Scenarios
   9. concurrency + queue (max_children=1), queue drains, flush_queue
  10. webhook delivery (job_start/job_complete) with custom header
  11. scheduler master state pause/resume and validation
- 12. real scheduler minute tick (skipped with --skip-schedule)
- 13. persistence of events/history across daemon restart
- 14. API keys: restricted key denied run_event, reads allowed, delete/invalid
+ 12. API keys: restricted key denied run_event, reads allowed, delete/invalid
+ 13. real scheduler minute tick (skipped with --skip-schedule)
+ 14. persistence of events/history across daemon restart
  15. MCP 2026-07-28: auth/origin/headers, discover, tools, CRUD, jobs, logs,
      privileges
+ 16. MCP client workflow using Blood's pkg/mcp/http (build/mcp-check)
 
 Usage:
   python3 tests/e2e.py [--daemon PATH] [--port PORT] [--admin-key KEY]
@@ -1549,7 +1550,7 @@ def scenario_mcp(api, ctx):
         if payload is not None:
             body = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
-            headers["Accept"] = "application/json"
+            headers["Accept"] = "application/json, text/event-stream"
             p = payload.get("params") if isinstance(payload, dict) else None
             if isinstance(p, dict) and isinstance(p.get("_meta"), dict):
                 pv = p["_meta"].get(version_key)
@@ -1798,10 +1799,12 @@ def scenario_mcp(api, ctx):
     st, _, parsed = mcp_http("POST", bad_notif)
     assert st == 400 and parsed.get("error", {}).get("code") == -32022, (
         f"MCP unsupported-version notification: {st} {parsed!r}")
+    # 2026-07-28 defines no required routing headers for notifications; pkg/mcp/http accepts
+    # a well-formed modern notification without Mcp-Method.
     nohdr_notif = modern("notifications/initialized")
     nohdr_notif.pop("id")
     st, _, parsed = mcp_http("POST", nohdr_notif, drop=("Mcp-Method",))
-    assert st == 400 and parsed.get("error", {}).get("code") == -32020, (
+    assert st == 202 and parsed is None, (
         f"MCP notification without Mcp-Method: {st} {parsed!r}")
 
     # 3. Discovery and deterministic tool catalog.
@@ -2176,6 +2179,35 @@ def scenario_mcp(api, ctx):
     st, _, parsed = mcp_http("POST", modern("tools/list"), key=key_val)
     assert st == 401, (
         f"deleted MCP key expected 401, got {st}: {parsed!r}")
+
+
+@scenario("MCP Blood client workflow (pkg/mcp/http)")
+def scenario_mcp_blood_client(api, ctx):
+    binary = REPO_ROOT / "build" / "mcp-check"
+    if not binary.is_file():
+        raise AssertionError(
+            "build/mcp-check is missing; run ./scripts/build-linux.sh or "
+            "./scripts/blood-ui.sh build skcheduler.mcpcheck.main -o build/mcp-check")
+    url = f"http://127.0.0.1:{ctx.port}/mcp"
+    try:
+        proc = subprocess.run(
+            [str(binary), "--url", url, "--key", ctx.admin_key],
+            capture_output=True, text=True, timeout=60.0)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError(f"mcp-check timed out: {exc}") from exc
+    if proc.returncode != 0:
+        raise AssertionError(
+            f"mcp-check exited {proc.returncode}\n"
+            f"stdout:\n{proc.stdout[-2000:]}\nstderr:\n{proc.stderr[-2000:]}")
+    m = re.search(r"PASS: Blood MCP client check \((\d+) checks\)", proc.stdout)
+    assert m is not None, (
+        f"mcp-check missing final PASS summary: {proc.stdout[-1500:]!r}")
+    assert int(m.group(1)) >= 20, (
+        f"mcp-check ran unexpectedly few checks: {m.group(0)!r}")
+    assert proc.stderr.strip() == "", (
+        f"mcp-check wrote to stderr: {proc.stderr[-1000:]!r}")
+    # Daemon is still responsive after the client workflow.
+    api.ok("get_master_state")
 
 
 # ---------------------------------------------------------------------------
