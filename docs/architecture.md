@@ -25,7 +25,7 @@ Data dir default: `$XDG_DATA_HOME/skcheduler` or `~/.local/share/skcheduler`, mo
 - `skcheduler.db` — SQLite database via `sql.sqlite`, table `records(ns TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(ns, id))` and `meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)`. Namespaces: `event`, `category`, `plugin`, `api_key`, `activity`, `history` (completed jobs), `queue`, `active` (running jobs, for crash cleanup), `setting`.
 - `logs/jobs/<job_id>.log` — job logs, created at job launch.
 - `ui.key` — desktop/API admin key, mode 0600.
-- `runtime.json` — written by the daemon on start: `{version, pid, port, api_url, mcp_url, protocol_version}` (never the API key), so clients can find the launcher-selected port.
+- `runtime.json` — written atomically by the daemon on its first tick after binding (retried on failure): `{version, pid, port, api_url, mcp_url, protocol_version}` (never the API key), so clients can find the launcher-selected port.
 
 Launch-time recovery: jobs left in `active` from a previous process are completed as failed (`code: 999`, "interrupted by scheduler shutdown") and moved to history; if attached to a queued retry/catch-up item, normal retry/catch-up rules apply.
 
@@ -158,7 +158,8 @@ The same loopback daemon that serves the REST API also serves a local MCP server
 - Security: loopback only; `Origin`, if present, must be a loopback origin (`localhost`/`127.0.0.1`/`[::1]`) else `403`. No CORS. Rate limit 300 requests/minute per daemon -> `429`. Only schedule/job/log tools are exposed; settings, API keys, plugins and categories are not.
 - Discovery: `runtime.json` (above) carries `mcp_url` and `protocol_version`. Launcher picks 3012–3023 (default `3012`).
 - Tools (10): schedules (tasks/events) — `list_schedules`, `get_schedule`, `create_schedule`, `update_schedule`, `delete_schedule`, `run_schedule`; jobs (runs) — `list_jobs`, `get_job`, `get_job_log`, `abort_job`. Shell scripts go in `params.script`; timing accepts Cronicle timing dimensions or `{"crontab":"..."}`. `get_job_log` supports `offset`/`limit` paging (default 64 KiB page, max 2 MB).
-- Errors: validation/business failures are MCP tool results with `isError: true`; protocol failures use JSON-RPC errors. HTTP status mapping: `401` auth, `403` origin, `400` with `-32020` header mismatch / `-32022` unsupported version / `-32602` invalid params, `404` with `-32601` unknown method, `429` rate limit, `202` notifications, `200` tool results (including `isError`). `405` for `GET`/`DELETE`.
+- Errors: validation/business failures (including advertised `inputSchema` violations and bad `params`/timing) are MCP tool results with `isError: true`; protocol failures use JSON-RPC errors carrying the request id when readable (null otherwise). HTTP status mapping: `401` auth, `403` origin, `415` non-JSON `Content-Type`, `406` unacceptable `Accept`, `400` with `-32020` header mismatch / `-32022` unsupported version / `-32602` invalid params / `-32600` or `-32700` malformed request, `404` with `-32601` unknown method, `429` rate limit, `202` notifications (validated like requests), `200` results and unmapped JSON-RPC errors. `405` with `Allow: POST` for `GET`/`DELETE`.
+- Log paging returns UTF-8-safe chunks: byte offsets snap to character boundaries, a requested offset inside a multi-byte character is returned as its effective snapped offset, and at least one whole character is returned when `limit > 0`. Non-UTF-8 logs are decoded lossily.
 
 ## Desktop UI (minimum contract)
 

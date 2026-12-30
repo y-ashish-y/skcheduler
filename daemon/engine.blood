@@ -264,7 +264,7 @@ pub fn action_get_schedule(store: Shared<Mutex<SharedState>>, input: std.json.Va
     let (rows, total) = Shared.with_mutex(store, |mut s: SharedState| -> (Vec<Event>, u64) {
         let total = s.events.len()
         let start = std.num.min(offset, total)
-        let end = std.num.min(start + limit, total)
+        let end = bounded_page_end(start, limit, total)
         (s.events.slice(start, end), total)
     })
     let actual: Vec<std.json.Value> = []
@@ -622,11 +622,41 @@ pub fn action_delete_api_key(store: Shared<Mutex<SharedState>>, input: std.json.
 
 // ---- histories, logs, stats, dashboard, activity, queues ----
 
+// start must already be clamped to total; avoids u64 overflow from huge request limits.
+pub fn bounded_page_end(start: u64, limit: u64, total: u64) -> u64 {
+    if start >= total { return total }
+    start + std.num.min(limit, total - start)
+}
+
+// Byte bounds for a UTF-8 log page. Both bounds snap down to character boundaries so
+// str slicing is always valid; a non-empty page always includes at least one whole character.
+pub fn utf8_page_bounds(full: str, offset: u64, limit: u64) -> (u64, u64) {
+    let size = full.len()
+    let start0 = std.num.min(offset, size)
+    let mut_start = start0
+    while mut_start > 0u64 && !full.is_char_boundary(mut_start) {
+        mut_start -= 1u64
+    }
+    if limit == 0u64 || mut_start >= size { return (mut_start, mut_start) }
+    let max_end = mut_start + std.num.min(limit, size - mut_start)
+    let mut_end = max_end
+    while mut_end > mut_start && !full.is_char_boundary(mut_end) {
+        mut_end -= 1u64
+    }
+    if mut_end == mut_start {
+        mut_end = mut_start + 1u64
+        while mut_end < size && !full.is_char_boundary(mut_end) {
+            mut_end += 1u64
+        }
+    }
+    (mut_start, mut_end)
+}
+
 pub fn jobs_page(rows: Vec<Job>, offset: u64, limit: u64) -> std.json.Value {
     // rows are expected newest-first already.
     let total = rows.len()
     let start = std.num.min(offset, total)
-    let end = std.num.min(start + limit, total)
+    let end = bounded_page_end(start, limit, total)
     let page: Vec<Job> = rows.slice(start, end)
     let o = std.json.object()
     o.push("rows", j_array(values_of(page)))
@@ -710,10 +740,12 @@ pub fn action_get_job_log(store: Shared<Mutex<SharedState>>, input: std.json.Val
     })?
     let offset = j_u64(input, "offset", 0)
     let limit = j_u64(input, "limit", 2_000_000u64)
-    let full = try { std.sys.Fs.read_text(log_file)? } catch { _ => "" }
+    // Read raw bytes and decode lossily so non-UTF-8 logs stay readable and pagination never
+    // slices inside a multi-byte character.
+    let raw: Vec<u8> = try { std.sys.Fs.read(log_file)? } catch { _ => Vec.new<u8>() }
+    let full: str = std.text.from_utf8_lossy(raw).clone()
     let size = full.len()
-    let start = std.num.min(offset, size)
-    let end = std.num.min(start + limit, size)
+    let (start, end) = utf8_page_bounds(full, offset, limit)
     let chunk = if start <= end { full[start..end].clone() } else { "" }
     let o = std.json.object()
     o.push("id", jstrv(id))
@@ -736,7 +768,7 @@ pub fn action_get_activity(store: Shared<Mutex<SharedState>>, input: std.json.Va
     let limit = j_u64(input, "limit", 100)
     let total = all.len()
     let start = std.num.min(offset, total)
-    let end = std.num.min(start + limit, total)
+    let end = bounded_page_end(start, limit, total)
     let o = std.json.object()
     o.push("rows", j_array(values_of(all.slice(start, end))))
     let l = std.json.object()
@@ -1580,4 +1612,24 @@ pub fn dispatch_action(action: str, input: std.json.Value, caller: ApiKey, store
     if action == "get_settings" { return action_get_settings(store, input, caller) }
     if action == "update_settings" { return action_update_settings(store, input, caller) }
     .Err(api_err("no_such_action", "Unknown API action: $action"))
+}
+
+test "bounded_page_end and utf8_page_bounds never overflow or split characters" {
+    assert bounded_page_end(1u64, std.u64.MAX, 3u64) == 3u64
+    assert bounded_page_end(5u64, 10u64, 5u64) == 5u64
+    assert bounded_page_end(0u64, 2u64, 5u64) == 2u64
+    let text = "aébc" // bytes: a(0) é(1,2) b(3) c(4)
+    let (s1, e1) = utf8_page_bounds(text, 2u64, 2u64)
+    assert s1 == 1u64 && e1 == 3u64 && text[s1..e1] == "é"
+    let (s2, e2) = utf8_page_bounds(text, 1u64, 1u64)
+    assert s2 == 1u64 && e2 == 3u64 && text[s2..e2] == "é"
+    let (s3, e3) = utf8_page_bounds(text, 0u64, 2u64)
+    assert s3 == 0u64 && e3 == 1u64 && text[s3..e3] == "a"
+    let (s4, e4) = utf8_page_bounds(text, 0u64, 2u64)
+    let (s5, e5) = utf8_page_bounds(text, e4, 2u64)
+    assert s5 == 1u64 && e5 == 3u64 && text[s4..e4] == "a" && text[s5..e5] == "é"
+    let (s6, e6) = utf8_page_bounds(text, 99u64, 10u64)
+    assert s6 == 5u64 && e6 == 5u64
+    let (s7, e7) = utf8_page_bounds(text, 0u64, 0u64)
+    assert s7 == 0u64 && e7 == 0u64
 }

@@ -246,8 +246,7 @@ pub fn serve_with_store(store: Shared<Mutex<SharedState>>, data_dir: str, port: 
                     let runtime_written = false
                     let ok: bool = try {
                         let _ = http.serve_with(port, http.ServeOptions { tick_ms: .Some(100u64) }, |_now_ms: u64| -> http.TickAction {
-                            if !runtime_written {
-                                mcp_write_runtime(data_dir.clone(), port)
+                            if !runtime_written && mcp_write_runtime(data_dir.clone(), port) {
                                 runtime_written = true
                             }
                             let _ = tick_step(store, mut running)

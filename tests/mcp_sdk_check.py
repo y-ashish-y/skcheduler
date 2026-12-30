@@ -331,10 +331,13 @@ async def run_checks(port, admin_key):
                 listing = await session.list_tools()
                 tools = {tool.name: tool for tool in listing.tools}
                 missing = sorted(REQUIRED_TOOLS - tools.keys())
+                extra = sorted(tools.keys() - REQUIRED_TOOLS)
                 check(
-                    not missing,
-                    "list_tools returns all 10 required tools",
-                    f"missing={missing}",
+                    len(listing.tools) == len(REQUIRED_TOOLS)
+                    and not missing
+                    and not extra,
+                    "list_tools returns exactly the 10 expected tools",
+                    f"missing={missing} extra={extra}",
                 )
                 bad_schemas = sorted(
                     name
@@ -345,6 +348,18 @@ async def run_checks(port, admin_key):
                     not bad_schemas,
                     "every tool has an inputSchema object",
                     f"bad={bad_schemas}",
+                )
+
+                invalid = await session.call_tool("get_schedule", {"id": 123})
+                check(
+                    invalid.is_error is True
+                    and isinstance(invalid.structured_content, dict)
+                    and invalid.structured_content.get("code") == "validation"
+                    and "must be a string" in str(
+                        invalid.structured_content.get("description", "")
+                    ),
+                    "invalid tool arguments return an isError validation result",
+                    f"result={invalid!r}",
                 )
 
                 created = expect_ok(

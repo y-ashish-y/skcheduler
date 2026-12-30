@@ -98,7 +98,11 @@ pub layer Api(store: Shared<Mutex<SharedState>>): http.App needs { std.sys.Fs, s
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) {
             if res.status == 404u16 { return api_404() }
-            if res.status == 405u16 { return api_405() }
+            if res.status == 405u16 {
+                let out = api_405()
+                if res.header("Allow") is .Some(allow) { return out.with_header("Allow", allow) }
+                return out
+            }
             return res
         }
         if req.route_id == 4u32 { return mcp_handle(req, store) }

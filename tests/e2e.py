@@ -1589,7 +1589,8 @@ def scenario_mcp(api, ctx):
                 parsed = text
         return status, resp_headers, parsed
 
-    def expect_rpc_error(label, payload, expected_code, status=400, **kw):
+    def expect_rpc_error(label, payload, expected_code, status=400,
+                         check_id=True, **kw):
         st, _, parsed = mcp_http("POST", payload, **kw)
         assert st == status, (
             f"{label}: expected HTTP {status}, got {st}: {parsed!r}"[:1200])
@@ -1604,6 +1605,10 @@ def scenario_mcp(api, ctx):
         assert as_int(err.get("code"), f"{label} error code") == expected_code, (
             f"{label}: expected error code {expected_code}, got {parsed!r}"
             [:1200])
+        if check_id:
+            assert parsed.get("id") == payload.get("id"), (
+                f"{label}: error id {parsed.get('id')!r} != request id "
+                f"{payload.get('id')!r}: {parsed!r}"[:1200])
         msg = err.get("message")
         assert isinstance(msg, str) and msg.strip(), (
             f"{label}: error message missing: {parsed!r}"[:1200])
@@ -1702,12 +1707,20 @@ def scenario_mcp(api, ctx):
     assert st == 401, f"MCP query key expected 401, got {st}: {parsed!r}"
     rpc(discover, auth="x-api-key")
     for verb in ("GET", "DELETE"):
-        st, _, parsed = mcp_http(verb, None)
-        assert st == 405, (
-            f"MCP {verb} expected 405, got {st}: {parsed!r}")
+        st, rh, parsed = mcp_http(verb, None)
+        assert st == 405 and "POST" in rh.get("allow", ""), (
+            f"MCP {verb} expected 405 Allow: POST, got {st} {rh}: {parsed!r}")
     st, _, parsed = mcp_http("POST", discover, origin="https://evil.example")
     assert st == 403, f"MCP evil Origin expected 403, got {st}: {parsed!r}"
     rpc(discover, origin="http://localhost:9999")
+    expect_rpc_error("missing Content-Type", discover, -32600, status=415,
+                     check_id=False, drop=("Content-Type",))
+    expect_rpc_error("wrong Content-Type", discover, -32600, status=415,
+                     check_id=False,
+                     extra_headers={"Content-Type": "text/plain"})
+    expect_rpc_error("unacceptable Accept", discover, -32600, status=406,
+                     check_id=False,
+                     extra_headers={"Accept": "text/event-stream"})
 
     runtime_path = ctx.daemon.data_dir / "runtime.json"
     assert runtime_path.is_file(), "daemon did not write runtime.json"
@@ -1759,8 +1772,19 @@ def scenario_mcp(api, ctx):
     assert supported == [proto], (
         f"unsupported version error supported list: {err!r}")
 
+    bad_env = modern("tools/list")
+    bad_env["jsonrpc"] = "1.0"
+    expect_rpc_error("invalid jsonrpc envelope", bad_env, -32600)
+
     expect_rpc_error("unknown method", modern("does/not/exist"), -32601,
                      status=404)
+
+    # Batches are rejected with a JSON-RPC error (id null: no single request id).
+    st, _, parsed = mcp_http("POST", [modern("tools/list")])
+    assert st == 400 and isinstance(parsed, dict), (
+        f"MCP batch expected 400 JSON error, got {st}: {parsed!r}")
+    assert parsed.get("error", {}).get("code") == -32600, (
+        f"MCP batch error code: {parsed!r}")
 
     notif = modern("notifications/initialized")
     notif.pop("id")
@@ -1769,6 +1793,16 @@ def scenario_mcp(api, ctx):
         f"MCP notification expected HTTP 202, got {st}: {parsed!r}")
     assert parsed is None, (
         f"MCP notification expected empty body, got {parsed!r}")
+    bad_notif = modern("notifications/initialized", version="1999-01-01")
+    bad_notif.pop("id")
+    st, _, parsed = mcp_http("POST", bad_notif)
+    assert st == 400 and parsed.get("error", {}).get("code") == -32022, (
+        f"MCP unsupported-version notification: {st} {parsed!r}")
+    nohdr_notif = modern("notifications/initialized")
+    nohdr_notif.pop("id")
+    st, _, parsed = mcp_http("POST", nohdr_notif, drop=("Mcp-Method",))
+    assert st == 400 and parsed.get("error", {}).get("code") == -32020, (
+        f"MCP notification without Mcp-Method: {st} {parsed!r}")
 
     # 3. Discovery and deterministic tool catalog.
     disc = rpc(modern("server/discover"))
@@ -1814,11 +1848,9 @@ def scenario_mcp(api, ctx):
             f"tools/list {name}: inputSchema must be object: {tool!r}")
         assert isinstance(tool.get("annotations"), dict), (
             f"tools/list {name}: missing annotations object: {tool!r}")
-    missing_tools = [n for n in required_tools if n not in names1]
-    assert not missing_tools, (
-        f"tools/list missing required tools: {missing_tools!r}")
-    assert len(names1) == len(set(names1)), (
-        f"tools/list has duplicate names: {names1!r}")
+    assert names1 == required_tools, (
+        f"tools/list must expose exactly the expected tools in order: "
+        f"{names1!r}")
     tools2 = list_tools()
     names2 = [t.get("name") for t in tools2 if isinstance(t, dict)]
     assert names2 == names1, (
@@ -1865,8 +1897,29 @@ def scenario_mcp(api, ctx):
     assert sc.get("code") == "no_such_event", (
         f"get_schedule missing id expected no_such_event: {sc!r}")
 
+    # Input schema validation happens before dispatch and never reaches the actions.
+    for label, tool_name, bad_args, needle in (
+        ("numeric id", "get_schedule", {"id": 123}, "must be a string"),
+        ("extra field", "get_schedule", {"id": eid, "bogus": 1},
+         "Unknown argument"),
+        ("huge limit", "list_schedules",
+         {"offset": 1, "limit": 18446744073709551615}, "must be at most"),
+        ("negative offset", "get_job_log",
+         {"id": "j0000000000", "offset": -1}, "must be at least"),
+        ("zero log limit", "get_job_log",
+         {"id": "j0000000000", "limit": 0}, "must be at least"),
+        ("non-object params", "create_schedule",
+         {"title": "x", "params": ["echo hi"]}, "must be an object"),
+    ):
+        sc = err_tool(tool_name, bad_args)
+        assert sc.get("code") == "validation" \
+            and needle in str(sc.get("description", "")), (
+                f"{label} argument validation: {sc!r}")
+    # The daemon must still be healthy after rejected huge-limit input.
+    rpc(modern("server/discover"))
+
     updated_title = f"MCP task updated {suffix}"
-    updated_script = f"echo MCP_E2E_UPDATED_{suffix}"
+    updated_script = f"echo MCP_E2E_UPDATED_{suffix} é"
     ok_tool("update_schedule", {
         "id": eid,
         "title": updated_title,
@@ -1907,7 +1960,11 @@ def scenario_mcp(api, ctx):
         and bad["description"].strip(), (
         f"missing title error description: {bad!r}")
 
-    run = ok_tool("run_schedule", {"id": eid})
+    # The shell script parameter is never overridable per run; the saved script must run.
+    run = ok_tool("run_schedule", {
+        "id": eid,
+        "params": {"script": "echo MCP_SCRIPT_OVERRIDE_SHOULD_NOT_RUN"},
+    })
     ids = run.get("ids")
     assert (isinstance(ids, list) and len(ids) == 1
             and isinstance(ids[0], str) and ids[0].startswith("j")), (
@@ -1936,22 +1993,56 @@ def scenario_mcp(api, ctx):
     assert isinstance(log, str), f"get_job_log log: {log_sc!r}"
     marker = f"MCP_E2E_UPDATED_{suffix}"
     assert marker in log, f"MCP job log missing updated marker: {log!r}"
+    assert "MCP_SCRIPT_OVERRIDE_SHOULD_NOT_RUN" not in log, (
+        f"run_schedule script override was not ignored: {log!r}")
+    log_bytes = log.encode("utf-8")
     log_size = as_int(log_sc.get("size"), "get_job_log.size")
-    assert log_size == len(log), (
-        f"get_job_log size {log_size} != len(log) {len(log)}")
+    assert log_size == len(log_bytes), (
+        f"get_job_log size {log_size} != byte length {len(log_bytes)}")
     assert as_int(log_sc.get("offset"), "get_job_log.offset") == 0, (
         f"get_job_log offset: {log_sc!r}")
 
     page = ok_tool("get_job_log", {"id": jid, "offset": 2, "limit": 8})
     chunk = page.get("log")
     assert isinstance(chunk, str), f"get_job_log page log: {page!r}"
-    assert len(chunk) <= 8, f"get_job_log page exceeded limit: {chunk!r}"
+    assert len(chunk.encode("utf-8")) <= 8, (
+        f"get_job_log page exceeded byte limit: {chunk!r}")
     assert chunk == log[2:10], (
         f"get_job_log page mismatch: {chunk!r} vs {log[2:10]!r}")
     assert as_int(page.get("size"), "get_job_log page size") == log_size, (
         f"get_job_log page size changed: {page!r}")
     assert as_int(page.get("offset"), "get_job_log page offset") == 2, (
         f"get_job_log page offset: {page!r}")
+
+    # Small pages over multi-byte text must tile the log exactly, and an offset inside a
+    # multi-byte character must snap to a valid boundary instead of crashing the daemon.
+    rebuilt = b""
+    next_off = 0
+    while next_off < log_size:
+        pg = ok_tool("get_job_log", {"id": jid, "offset": next_off, "limit": 7})
+        piece = pg.get("log")
+        assert isinstance(piece, str) and piece, (
+            f"get_job_log paging stalled at {next_off}: {pg!r}")
+        assert as_int(pg.get("offset"), "paging offset") == next_off, (
+            f"get_job_log paging offset drift at {next_off}: {pg!r}")
+        piece_bytes = piece.encode("utf-8")
+        assert len(piece_bytes) <= 7 or len(piece) == 1, (
+            f"get_job_log paging exceeded limit: {piece!r}")
+        rebuilt += piece_bytes
+        next_off += len(piece_bytes)
+    assert rebuilt == log_bytes, (
+        f"get_job_log paging did not reconstruct log: {rebuilt!r}")
+
+    e_acute = log_bytes.find("é".encode("utf-8"))
+    assert e_acute > 0, f"unicode marker missing from log: {log!r}"
+    mid = ok_tool("get_job_log", {
+        "id": jid, "offset": e_acute + 1, "limit": 1,
+    })
+    assert mid.get("log") == "é" and as_int(
+        mid.get("offset"), "mid-character offset") == e_acute, (
+            f"get_job_log mid-character page: {mid!r}")
+    assert as_int(mid.get("size"), "mid-character size") == log_size, (
+        f"get_job_log mid-character size: {mid!r}")
 
     sc = err_tool("get_job_log", {"id": "j0000000000"})
     assert sc.get("code") == "no_such_job", (
@@ -1980,6 +2071,40 @@ def scenario_mcp(api, ctx):
     sc = err_tool("get_schedule", {"id": eid})
     assert sc.get("code") == "no_such_event", (
         f"deleted schedule expected no_such_event: {sc!r}")
+
+    # 4b. abort_job stops an active run.
+    abort_sched = ok_tool("create_schedule", {
+        "title": f"MCP abortable {suffix}",
+        "params": {"script": "sleep 30"},
+    })
+    abort_eid = abort_sched.get("id")
+    assert isinstance(abort_eid, str) and abort_eid, (
+        f"abort schedule id: {abort_sched!r}")
+    abort_run = ok_tool("run_schedule", {"id": abort_eid})
+    abort_jid = abort_run["ids"][0]
+
+    def abort_job_state(want):
+        def check():
+            j = ok_tool("get_job", {"id": abort_jid}).get("job")
+            assert isinstance(j, dict), f"get_job abort job: {j!r}"
+            return j if str(j.get("status", "")).lower() == want else None
+        return check
+
+    poll(abort_job_state("active"), 10.0, 0.05,
+         f"MCP job {abort_jid} to become active")
+    ok_tool("abort_job", {"id": abort_jid})
+    aborted_job = poll(
+        lambda: ok_tool("get_job", {"id": abort_jid}).get("job")
+        if str(ok_tool("get_job", {"id": abort_jid}).get("job", {}).get(
+            "status", "")).lower() in TERMINAL_STATUSES else None,
+        10.0, 0.05, f"MCP job {abort_jid} to abort")
+    assert str(aborted_job.get("status", "")).lower() == "aborted", (
+        f"abort_job status: {aborted_job!r}")
+    abort_pid = aborted_job.get("pid")
+    if (isinstance(abort_pid, int) and not isinstance(abort_pid, bool)
+            and abort_pid > 0):
+        wait_pid_dead(abort_pid, timeout=3.0, what="aborted MCP job process")
+    ok_tool("delete_schedule", {"id": abort_eid})
 
     # 5. Restricted API key over MCP: reads allowed, create denied.
     restricted_key = f"{time.time_ns():032x}"[-32:]
