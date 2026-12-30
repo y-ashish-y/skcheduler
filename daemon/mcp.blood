@@ -37,7 +37,7 @@ pub fn mcp_rate_step(now_ms: u64, window_ms: u64, count: u64, limit: u64) -> (u6
 
 pub fn mcp_runtime_json(port: u16) -> str needs { std.sys.Process } {
     let o = std.json.object()
-    o.push("version", jstrv("0.1.1"))
+    o.push("version", jstrv("0.1.2"))
     o.push("pid", ju64v(std.sys.Process.pid().to_u64()))
     o.push("port", ju64v(port.to_u64()))
     o.push("api_url", jstrv("http://127.0.0.1:${port}"))
@@ -352,7 +352,7 @@ pub fn mcp_execute_tool(store: Shared<Mutex<SharedState>>, caller: ApiKey, name:
 priv fn mcp_new_session() -> mcp.Session fails { mcp.Error } {
     let cfg = mcp.Session.Config {
         instructions: .Some(MCP_INSTRUCTIONS.clone()),
-        ..mcp.Session.Config.new("skcheduler", "0.1.1")
+        ..mcp.Session.Config.new("skcheduler", "0.1.2")
     }
     mcp.Session.new(move cfg, mcp_catalog()?)?
 }
@@ -362,7 +362,7 @@ priv fn mcp_http_server() -> Option<mcp.http.Server> {
     let catalog = match cat_opt { .Some(c) => c, .None => return .None }
     let session_cfg = mcp.Session.Config {
         instructions: .Some(MCP_INSTRUCTIONS.clone()),
-        ..mcp.Session.Config.new("skcheduler", "0.1.1")
+        ..mcp.Session.Config.new("skcheduler", "0.1.2")
     }
     let cfg = mcp.http.Server.Config {
         session: session_cfg,

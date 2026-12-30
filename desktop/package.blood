@@ -11,4 +11,8 @@ Package {
         Dep { name: "motion", source: .Blood }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
+    ffi: .Some { value: Ffi {
+        symbols: ["skcheduler_prefer_x11_window"]
+        common: Link { c_sources: ["window_backend.c"] }
+    } }
 }

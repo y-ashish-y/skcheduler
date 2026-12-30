@@ -103,7 +103,7 @@ If `--api-key` is omitted, the desktop reads `<data-dir>/ui.key`; the daemon wri
 
 | Component | Role |
 |---|---|
-| `skcheduler` (`desktop/`) | Native Blood `ui` desktop app; talks to the daemon over loopback HTTP and paints the interface with GPU primitives (no webview). |
+| `skcheduler` (`desktop/`) | Native Blood `ui` desktop app; talks to the daemon over loopback HTTP and paints the interface with GPU primitives (no webview). When both `DISPLAY` (X11/XWayland) and `WAYLAND_DISPLAY` are set, it uses X11 so the window manager supplies native minimize, maximize and close controls. |
 | `skchedulerd` (`daemon/`) | Single-process daemon: scheduler tick, job supervisor, SQLite store, loopback REST API and MCP endpoint. |
 | `core/` | Pure-Blood domain model, Cronicle timing/crontab parser, IANA timezone handling and script-file helpers. |
 | `mcp-check` (`tools/mcpcheck/`) | Pure-Blood MCP client check built on Blood's `pkg/mcp/http.Client`; also bundled as `bin/mcp-check`. |
@@ -122,7 +122,7 @@ Before launch, admission checks `max_children`, category `max_concurrent`, `max_
 
 Jobs are spawned with piped stdin/stdout/stderr and their own process group. The built-in Shell plugin writes the script to `<data-dir>/jobs/<job_id>.script` (prepending `#!/bin/sh` when it has no shebang), chmods it 755 and executes it directly, so any shebang interpreter works. Custom plugins split `executable` into argv with quote handling and execute without a shell; a non-empty `uid` wraps the command in `/usr/sbin/runuser -u`.
 
-The child environment is the daemon environment plus uppercase, sanitized parameter names, `CRONICLE=0.1.1` and `JOB_*` fields. The job ID and one compact JSON line (`id`, `hostname`, `command`, `event`, `now`, `log_file`, `params` and event fields) go to stdin.
+The child environment is the daemon environment plus uppercase, sanitized parameter names, `CRONICLE=0.1.2` and `JOB_*` fields. The job ID and one compact JSON line (`id`, `hostname`, `command`, `event`, `now`, `log_file`, `params` and event fields) go to stdin.
 
 Stdout and stderr are appended to `<data-dir>/logs/jobs/<job_id>.log`. Complete stdout lines starting with `{` are parsed as protocol updates (`progress`, `perf`, `chain`, `chain_error`, `complete`), and shell output like `50%` updates progress. Exiting without a `complete` message uses the process exit code.
 

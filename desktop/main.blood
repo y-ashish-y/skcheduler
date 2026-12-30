@@ -1,5 +1,9 @@
 namespace skcheduler.desktop
 
+extern service WindowBackend {
+    fn prefer_x11() -> i32 = "skcheduler_prefer_x11_window"
+}
+
 fn default_data_dir() -> str needs { std.sys.Env } {
     let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
     if xdg.len() > 0 {
@@ -136,7 +140,8 @@ fn print_usage() needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, http.DnsLookup, tls.Disabled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { WindowBackend, ui.WindowHost, std.sys.Host, http.DnsLookup, tls.Disabled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let _ = WindowBackend.prefer_x11()
         let args = std.os.args()
         let help = false
         for a in args {
