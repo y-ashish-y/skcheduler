@@ -693,6 +693,32 @@ def scenario_event_lifecycle(api, ctx):
     assert cron_ev.get("timing") == {"hours": [9], "minutes": [0]}, (
         f"crontab timing was not normalized: {cron_ev.get('timing')!r}")
 
+    # Verify get_event returns cursor_ts/cursor_time and queue count when queried by title.
+    assert "cursor_ts" in cron_ev or "cursor_ts" in api.ok("get_event", {"id": cron_eid}), (
+        "get_event missing cursor_ts")
+    q_ev_title = "E2E Queue By Title"
+    q_ev_id = create_event(
+        api,
+        title=q_ev_title,
+        plugin="shell",
+        category="general",
+        enabled=True,
+        max_children=1,
+        queue=True,
+        params={"script": "sleep 5"},
+    )
+    qj1 = api.ok("run_event", {"id": q_ev_id})["ids"][0]
+    qj2 = api.ok("run_event", {"id": q_ev_id})["ids"][0]
+    wait_active(api, qj1, timeout=10.0)
+    by_title = api.ok("get_event", {"title": q_ev_title})
+    assert as_int(by_title.get("queue"), "get_event by title queue") >= 1, (
+        f"get_event by title omitted queue count: {by_title!r}")
+    assert "cursor_ts" in by_title and "cursor_time" in by_title, (
+        f"get_event missing cursor fields: {by_title!r}")
+    api.ok("flush_queue", {"id": q_ev_id})
+    api.ok("abort_job", {"id": qj1})
+    wait_job(api, qj1, timeout=10.0)
+
     bad_cases = [
         ("missing title", {"plugin": "shell", "params": {"script": "echo x"}}),
         ("unknown plugin", {

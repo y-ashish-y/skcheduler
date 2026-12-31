@@ -42,9 +42,9 @@ pub fn floor_minute(unix_secs: i64) -> i64 {
     if r < 0 { unix_secs - 60 - r } else { unix_secs - r }
 }
 
-pub fn seed_activity(s: SharedState, typ: str, description: str) -> Activity {
+pub fn seed_activity(mut s: SharedState, typ: str, description: str) -> Activity {
     Activity {
-        id: random_id_hex(s.seq ^ 0x9e3779b97f4a7c15u64, 10),
+        id: "a${random_id_hex(next_seed(mut s), 10)}",
         time: s.last_tick_ms / 1000,
         r#type: typ.clone(),
         description: description.clone(),
@@ -157,7 +157,7 @@ pub fn state_set_cursor(mut s: SharedState, event_id: str, cursor_ts: i64) {
 }
 
 pub fn state_add_activity(mut s: SharedState, typ: str, description: str, details: std.json.Value) {
-    let a = seed_activity(s, typ, description)
+    let a = seed_activity(mut s, typ, description)
     a.details = details.clone()
     s.activity.push(a)
     let cap = s.settings.list_row_max

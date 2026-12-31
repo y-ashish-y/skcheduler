@@ -71,7 +71,8 @@ fn draw_categories_ui(s: App, mut v: ui.View<Msg>) {
                             })
                             v.row("act", ui.Box { w: .Fixed { pt: 138.0 }, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
                                 button(mut v, "edit", "Edit", .Secondary, .Xs, .None, "", false, Msg.EditCategory { id: c.id.clone() })
-                                button(mut v, "del", "Delete", .DangerGhost, .Xs, .None, "", false, Msg.DeleteCategory { id: c.id.clone() })
+                                let del_label = if s.pending_delete_category == c.id { "Confirm?" } else { "Delete" }
+                                button(mut v, "del", del_label, .DangerGhost, .Xs, .None, "", false, Msg.DeleteCategory { id: c.id.clone() })
                             })
                         })
                     }
@@ -180,7 +181,8 @@ fn draw_plugins_ui(s: App, mut v: ui.View<Msg>) {
                             })
                             v.row("act", ui.Box { w: .Fixed { pt: 138.0 }, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
                                 button(mut v, "edit", "Edit", .Secondary, .Xs, .None, "", false, Msg.EditPlugin { id: p.id.clone() })
-                                button(mut v, "del", "Delete", .DangerGhost, .Xs, .None, "", false, Msg.DeletePlugin { id: p.id.clone() })
+                                let del_label = if s.pending_delete_plugin == p.id { "Confirm?" } else { "Delete" }
+                                button(mut v, "del", del_label, .DangerGhost, .Xs, .None, "", false, Msg.DeletePlugin { id: p.id.clone() })
                             })
                         })
                     }
@@ -268,7 +270,7 @@ fn draw_api_keys_ui(s: App, mut v: ui.View<Msg>) {
                 v.row("r1", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
                     icon(mut v, "ic", Icon.KeyRound, 15.0, c_success())
                     let hs = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(c_success()) })
-                    v.text_box("h", "New API key created — copy it now, it is only shown once", .Fill, .Hug, hs)
+                    v.text_box("h", "New API key created", .Fill, .Hug, hs)
                     button(mut v, "dismiss_key", "Dismiss", .Ghost, .Xs, .None, "", false, Msg.DismissNewKey)
                 })
                 let ks = v.style(ui.Style {
@@ -345,7 +347,8 @@ fn draw_api_keys_ui(s: App, mut v: ui.View<Msg>) {
                                 v.on_click(.ApiKeyToggle { id: k.key.clone() })
                                 toggle_track(mut v, "en", k.enabled, false)
                             })
-                            button(mut v, "del", "Delete", .DangerGhost, .Xs, .None, "", false, .ApiKeyDelete { id: k.key.clone() })
+                            let del_label = if s.pending_delete_key == k.key { "Confirm?" } else { "Delete" }
+                            button(mut v, "del", del_label, .DangerGhost, .Xs, .None, "", false, .ApiKeyDelete { id: k.key.clone() })
                         })
                     }
                 }
@@ -379,8 +382,12 @@ fn draw_settings_ui(s: App, mut v: ui.View<Msg>) {
         v.col("smtp_card", ui.Box { style: smtp_st, gap: 14.0 }, |mut v| {
             section_title(mut v, "h", "SMTP Email Notifications", "Outgoing mail server used for success and failure notifications.")
             if f.smtp_pass_set {
-                let ws = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_info()) })
-                v.text_box("pass_hint", "SMTP password is configured on the server. Leave the password blank to keep it.", .Fill, .Hug, ws)
+                v.row("pass_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+                    let ws = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(if f.clear_smtp_pass { c_warn() } else { c_info() }) })
+                    let msg = if f.clear_smtp_pass { "SMTP password will be cleared when you save." } else { "SMTP password is configured on the server. Leave blank to keep it." }
+                    v.text_box("pass_hint", msg, .Fill, .Hug, ws)
+                    button(mut v, "clear_pass", if f.clear_smtp_pass { "Keep password" } else { "Clear password" }, .Secondary, .Xs, .None, "", false, Msg.SettingsClearSmtpPass)
+                })
             }
             let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
             v.grid("sgrid", ui.Box { gap: 12.0 }, cols, |mut v| {
@@ -411,6 +418,7 @@ fn draw_settings_ui(s: App, mut v: ui.View<Msg>) {
                 lfield(mut v, "l_expire", "job_data_expire_days", f.job_data_expire_days, |move txt| .SettingsEdit { field: .JobDataExpireDays, text: move txt })
                 lfield(mut v, "l_timeout", "Default timeout (s)", f.default_timeout, |move txt| .SettingsEdit { field: .DefaultTimeout, text: move txt })
             })
+            lfield(mut v, "l_env", "Default environment (KEY=VALUE)", f.default_env, |move txt| .SettingsEdit { field: .DefaultEnv, text: move txt })
         })
         v.row("bottom", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
             v.space()

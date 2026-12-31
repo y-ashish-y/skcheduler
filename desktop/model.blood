@@ -600,6 +600,7 @@ pub struct SettingsData {
     pub list_row_max: u64 = 0u64
     pub job_data_expire_days: u64 = 0u64
     pub default_timeout: u64 = 0u64
+    pub default_env: str = ""
 }
 
 pub struct EventStatsData {
@@ -710,10 +711,6 @@ fn parse_param_info(c: std.json.Cursor) -> ParamInfo fails { std.json.Bad } {
 
 fn parse_plugin_row(c: std.json.Cursor) -> PluginRow fails { std.json.Bad } {
     let params: Vec<ParamInfo> = []
-    if (rows_cursor(c, "params")?) is .Some(pc) {
-        // unreachable placeholder (rows_cursor checks arrays; params is actually an array)
-        let _ = pc
-    }
     let .Some(pv) = c.get_field("params")? else {
         return PluginRow {
             id: j_str(c, "id")?
@@ -1032,14 +1029,6 @@ fn api_keys_body(body: str) -> Vec<ApiKeyRow> fails { std.json.Bad } {
         let desc = j_str(e, "description")?
         let enabled = j_bool(e, "enabled", true)?
         let created = j_f64(e, "created", 0.0)?
-        let admin = false
-        let ce = false
-        let ee = false
-        let de = false
-        let re = false
-        let ae = false
-        let su = false
-        let jro = false
         let .Some(pv) = e.get_field("privileges")? else {
             out.push(ApiKeyRow { key, title, description: desc, enabled, created, admin: false,
                 create_events: false, edit_events: false, delete_events: false, run_events: false,
@@ -1063,7 +1052,6 @@ fn api_keys_body(body: str) -> Vec<ApiKeyRow> fails { std.json.Bad } {
                 create_events: false, edit_events: false, delete_events: false, run_events: false,
                 abort_events: false, state_update: false, job_read_only: false })
         }
-        let _ = (admin, ce, ee, de, re, ae, su, jro)
     }
     out
 }
@@ -1091,6 +1079,7 @@ fn settings_body(body: str) -> SettingsData fails { std.json.Bad } {
         list_row_max: j_u64(s, "list_row_max", 0u64)?
         job_data_expire_days: j_u64(s, "job_data_expire_days", 0u64)?
         default_timeout: j_u64(s, "default_timeout", 0u64)?
+        default_env: j_str(s, "default_env")?
     }
 }
 

@@ -25,24 +25,26 @@ pub fn script_file_resolve(raw: str, home: str) -> Result<str, str> {
     .Ok(t.clone())
 }
 
-/// Reads a UTF-8 script file up to SCRIPT_FILE_MAX_BYTES, normalizing CRLF to LF.
+/// Reads a UTF-8 regular script file up to SCRIPT_FILE_MAX_BYTES, normalizing CRLF to LF.
 /// Returns a description suitable for the UI and MCP tool error envelope.
 pub fn script_file_read(path: str) -> Result<str, str> needs { std.sys.Fs } {
-    let st = try { std.sys.Fs.stat(path)? } catch {
-        std.sys.IoError { .. } => return .Err("Script file not found: $path"),
+    let raw: std.bytes.Bytes = try {
+        std.sys.Fs.read_regular_bounded(path, SCRIPT_FILE_MAX_BYTES)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .IsDir {
+                return .Err("Path is a directory, not a script file: $path")
+            }
+            if kind is .NotFound {
+                return .Err("Script file not found: $path")
+            }
+            if kind is .Invalid {
+                return .Err("Script file must be a regular file up to 1048576 bytes: $path")
+            }
+            return .Err("Cannot read script file: $path")
+        },
     }
-    if st.kind is .Dir {
-        return .Err("Path is a directory, not a script file: $path")
-    }
-    if st.len > SCRIPT_FILE_MAX_BYTES {
-        return .Err("Script file is too large (limit 1048576 bytes): $path")
-    }
-    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
-        std.sys.IoError { .. } => return .Err("Cannot read script file: $path"),
-    }
-    if bytes.len() > SCRIPT_FILE_MAX_BYTES {
-        return .Err("Script file is too large (limit 1048576 bytes): $path")
-    }
+    let bytes = raw.view_of()
     if bytes.len() == 0u64 {
         return .Err("Script file is empty: $path")
     }
@@ -53,7 +55,7 @@ pub fn script_file_read(path: str) -> Result<str, str> needs { std.sys.Fs } {
     if has_nul {
         return .Err("Script file contains NUL bytes: $path")
     }
-    let text: str = try { std.bytes.to_str(bytes.view_of())? } catch {
+    let text: str = try { std.bytes.to_str(bytes)? } catch {
         std.Malformed { .. } => return .Err("Script file is not valid UTF-8 text: $path"),
     }
     .Ok(text.replace("\r\n", "\n"))

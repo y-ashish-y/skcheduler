@@ -30,7 +30,10 @@ API=""
 STARTED=0
 DPID=""
 for p in 3012 3013 3014 3015 3016 3017 3018 3019 3020 3021 3022 3023; do
-  if curl -fsS --max-time 1 "http://127.0.0.1:$p/api/app/status/v1" 2>/dev/null | grep -q '"version":"0.1.2"'; then
+  if curl -fsS --max-time 1 "http://127.0.0.1:$p/api/app/status/v1" 2>/dev/null | grep -q '"version":"'; then
+    if [ -f "$DATA_DIR/runtime.json" ] && ! grep -q "\"port\":$p[,}]" "$DATA_DIR/runtime.json" 2>/dev/null; then
+      continue
+    fi
     API="http://127.0.0.1:$p"
     break
   fi
@@ -42,7 +45,7 @@ if [ -z "$API" ]; then
     tries=0
     while [ "$tries" -lt 50 ]; do
       if ! kill -0 "$DPID" 2>/dev/null; then break; fi
-      if curl -fsS --max-time 1 "http://127.0.0.1:$p/api/app/status/v1" 2>/dev/null | grep -q '"version":"0.1.2"'; then
+      if curl -fsS --max-time 1 "http://127.0.0.1:$p/api/app/status/v1" 2>/dev/null | grep -q '"version":"'; then
         API="http://127.0.0.1:$p"
         STARTED=1
         break

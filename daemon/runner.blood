@@ -143,8 +143,21 @@ pub fn ensure_http_helper(data_dir: str) -> str needs { std.sys.Fs } {
     path
 }
 
-pub fn build_job_env(job: Job, plugin: Plugin, command: str) -> Vec<str> needs { std.sys.Env } {
+pub fn build_job_env(job: Job, plugin: Plugin, command: str, default_env: str) -> Vec<str> needs { std.sys.Env } {
     let overrides: Vec<(str, str)> = []
+    // Settings default_env (KEY=VAL lines); overridden by plugin/event params and JOB_* vars.
+    for raw_line in default_env.lines() {
+        let line = raw_line.trim()
+        if line.len() == 0u64 || line.starts_with("#") { continue }
+        let eq_opt: Option<u64> = try { Option.Some(line.find("=")?) } catch { _ => Option.None }
+        if eq_opt is .Some(eq) {
+            let k = line[0u64..eq].trim()
+            let v = line[eq + 1u64..].clone()
+            if k.len() > 0u64 {
+                overrides.push((k.clone(), v))
+            }
+        }
+    }
     // Plugin params become upper-case env vars; event params override plugin defaults.
     for pair in merged_params_env(job.params.clone(), plugin.params.clone()) {
         let (k, v) = pair
@@ -222,9 +235,9 @@ fn merged_params_env(event_params: std.json.Value, schema: Vec<PluginParam>) -> 
 }
 
 pub fn build_launch_plan(store: Shared<Mutex<SharedState>>, job_in: Job, now_f: f64) -> Result<LaunchPlan, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let (plugin_opt, data_dir, attempt) = Shared.with_mutex(store, |mut s: SharedState| -> (Option<Plugin>, str, u64) {
+    let (plugin_opt, data_dir, default_env, attempt) = Shared.with_mutex(store, |mut s: SharedState| -> (Option<Plugin>, str, str, u64) {
         let p: Option<Plugin> = match state_find_plugin(s, job_in.plugin) { .Some(i) => .Some(s.plugins[i].clone()), .None => .None }
-        (p, s.data_dir.clone(), job_in.attempts + 1)
+        (p, s.data_dir.clone(), s.settings.default_env.clone(), job_in.attempts + 1)
     })
     let plugin = match plugin_opt { .Some(p) => p, .None => return .Err("Plugin not found: ${job_in.plugin}") }
     if !plugin.enabled { return .Err("Plugin is disabled: ${plugin.title}") }
@@ -280,7 +293,7 @@ pub fn build_launch_plan(store: Shared<Mutex<SharedState>>, job_in: Job, now_f: 
         args.clear()
         for w in wrapped { args.push(w.clone()) }
     }
-    let env = build_job_env(job.clone(), plugin.clone(), job.command.clone())
+    let env = build_job_env(job.clone(), plugin.clone(), job.command.clone(), default_env)
     let header = if attempt <= 1 {
         "=== skcheduler job ${job.id}: ${job.event_title} (${job.plugin_title}) started ${job.time_start} ===\n"
     } else {

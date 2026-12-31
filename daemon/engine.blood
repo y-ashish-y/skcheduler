@@ -289,16 +289,16 @@ pub fn action_get_schedule(store: Shared<Mutex<SharedState>>, input: std.json.Va
     .Ok(ok_json(o.finish()))
 }
 
-pub fn action_get_event(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> {
+pub fn action_get_event(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs } {
     require_priv(caller, "view")?
     let key = if j_str(input, "id", "").len() > 0 { j_str(input, "id", "") } else { j_str(input, "title", "") }
-    let (ev, jobs, qcount) = Shared.with_mutex(store, |mut s: SharedState| -> Result<(Event, Vec<Job>, u64), ApiErr> {
+    let (ev, jobs, qcount, cursor_opt) = Shared.with_mutex(store, |mut s: SharedState| -> Result<(Event, Vec<Job>, u64, Option<i64>), ApiErr> {
         match state_find_event(s, key) {
             .Some(i) => {
                 let e = s.events[i].clone()
                 let jobs: Vec<Job> = []
                 for j in s.active { if j.event == e.id { jobs.push(j.clone()) } }
-                .Ok((e, jobs, state_queue_count(s, key)))
+                .Ok((e, jobs, state_queue_count(s, e.id), state_get_cursor(s, e.id)))
             },
             .None => .Err(api_err("no_such_event", "Event not found: $key")),
         }
@@ -309,6 +309,13 @@ pub fn action_get_event(store: Shared<Mutex<SharedState>>, input: std.json.Value
     o.push("event", std.json.decode_value_bytes(std.bytes.of_str(std.json.encode(ev)).view_of(), 16u64) ?? .Null)
     o.push("jobs", j_array(job_vals))
     if qcount > 0 { o.push("queue", ju64v(qcount)) }
+    if cursor_opt is .Some(cts) {
+        o.push("cursor_ts", ji64v(cts))
+        let tz_opt: Option<time.TimeZone> = try { Option.Some(skcheduler.core.load_timezone(ev.timezone)?) } catch { _ => Option.None }
+        if tz_opt is .Some(tz) {
+            o.push("cursor_time", jstrv(skcheduler.core.format_local(cts, tz)))
+        }
+    }
     .Ok(ok_json(o.finish()))
 }
 
@@ -759,18 +766,37 @@ pub fn action_get_job_log(store: Shared<Mutex<SharedState>>, input: std.json.Val
     })?
     let offset = j_u64(input, "offset", 0)
     let limit = j_u64(input, "limit", 2_000_000u64)
-    // Read raw bytes and decode lossily so non-UTF-8 logs stay readable and pagination never
-    // slices inside a multi-byte character.
-    let raw: Vec<u8> = try { std.sys.Fs.read(log_file)? } catch { _ => Vec.new<u8>() }
-    let full: str = std.text.from_utf8_lossy(raw).clone()
-    let size = full.len()
-    let (start, end) = utf8_page_bounds(full, offset, limit)
-    let chunk = if start <= end { full[start..end].clone() } else { "" }
+    // Read only the requested window (with small UTF-8 boundary padding) instead of loading the whole log.
+    let size = file_size(log_file.clone())
+    let start_clamped = std.num.min(offset, size)
+    let pad_before: u64 = std.num.min(start_clamped, 4u64)
+    let read_start = start_clamped - pad_before
+    let max_end = bounded_page_end(start_clamped, limit, size)
+    let pad_after: u64 = std.num.min(size - max_end, 4u64)
+    let read_len = (max_end - read_start) + pad_after
+    let raw: Vec<u8> = if read_len == 0u64 {
+        Vec.new<u8>()
+    } else {
+        let fd_opt: Option<std.os.Fd> = try { Option.Some(std.sys.Fs.open(log_file, .Read)?) } catch { _ => Option.None }
+        match move fd_opt {
+            .Some(fd) => {
+                let bytes = try { std.sys.Fs.read_exact_at(fd, read_start, read_len)? } catch { _ => Vec.new<u8>() }
+                std.sys.Fs.close_quiet(move fd)
+                bytes
+            },
+            .None => Vec.new<u8>(),
+        }
+    }
+    let window: str = std.text.from_utf8_lossy(raw).clone()
+    let rel_offset = std.num.min(pad_before, window.len())
+    let (rel_start, rel_end) = utf8_page_bounds(window, rel_offset, limit)
+    let chunk = if rel_start <= rel_end { window[rel_start..rel_end].clone() } else { "" }
+    let eff_offset = read_start + rel_start
     let o = std.json.object()
     o.push("id", jstrv(id))
     o.push("log", jstrv(chunk))
     o.push("size", ju64v(size))
-    o.push("offset", ju64v(start))
+    o.push("offset", ju64v(eff_offset))
     .Ok(ok_json(o.finish()))
 }
 
@@ -819,7 +845,7 @@ pub fn action_flush_queue(store: Shared<Mutex<SharedState>>, input: std.json.Val
     require_priv(caller, "run_events")?
     let eid = j_str(input, "id", "")
     let now = now_secs_f()
-    let flushed = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> {
+    let (flushed, dropped) = Shared.with_mutex(store, |mut s: SharedState| -> (Vec<Job>, Vec<str>) {
         let keep: Vec<Job> = []
         let out: Vec<Job> = []
         for j in s.queue {
@@ -839,11 +865,17 @@ pub fn action_flush_queue(store: Shared<Mutex<SharedState>>, input: std.json.Val
             }
         }
         s.queue = keep
-        out
+        let dropped = state_trim_history_ids(mut s)
+        (out, dropped)
     })
-    for j in flushed {
+    for j in flushed.clone() {
         let _ = db_put("history", j.id.clone(), std.json.encode(j.clone()))
     }
+    for di in 0..dropped.len() {
+        let _ = db_del("history", dropped[di].clone())
+    }
+    let desc = if eid.len() > 0 { "Flushed ${flushed.len()} queued job(s) for event ${eid}" } else { "Flushed ${flushed.len()} queued job(s)" }
+    let _ = activity_add(store, "queue", desc, jnull())
     .Ok(ok_json(jnull()))
 }
 
@@ -922,11 +954,11 @@ pub fn action_get_settings(store: Shared<Mutex<SharedState>>, _input: std.json.V
     .Ok(ok_json(o.finish()))
 }
 
-pub fn action_update_settings(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db } {
+pub fn action_update_settings(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
     require_admin(caller)?
     let base_url_given = j_has(input, "base_app_url")
     let base_url_empty = base_url_given && j_str(input, "base_app_url", "").trim().is_empty()
-    let settings = Shared.with_mutex(store, |mut s: SharedState| -> Settings {
+    Shared.with_mutex(store, |mut s: SharedState| -> Result<(), ApiErr> {
         let cur = s.settings.clone()
         if j_has(input, "smtp_hostname") { cur.smtp_hostname = j_str(input, "smtp_hostname", "") }
         if j_has(input, "smtp_port") { cur.smtp_port = j_u64(input, "smtp_port", 25) }
@@ -944,13 +976,14 @@ pub fn action_update_settings(store: Shared<Mutex<SharedState>>, input: std.json
         if j_has(input, "job_data_expire_days") { cur.job_data_expire_days = j_u64(input, "job_data_expire_days", 90) }
         if j_has(input, "default_timeout") { cur.default_timeout = j_u64(input, "default_timeout", 0) }
         if j_has(input, "default_env") { cur.default_env = j_str(input, "default_env", "") }
-        s.settings = cur.clone()
-        cur
-    })
-    let _ = db_put("settings", "settings", std.json.encode(settings))
-    if base_url_given {
-        let _ = db_put("settings", "base_app_url_explicit", if base_url_empty { "0".clone() } else { "1".clone() })
-    }
+        db_put("settings", "settings", std.json.encode(cur.clone()))?
+        if base_url_given {
+            db_put("settings", "base_app_url_explicit", if base_url_empty { "0".clone() } else { "1".clone() })?
+        }
+        s.settings = cur
+        .Ok(())
+    })?
+    let _ = activity_add(store, "settings", "Updated settings", jnull())
     .Ok(ok_json(jnull()))
 }
 
@@ -969,8 +1002,8 @@ pub fn action_update_master_state(store: Shared<Mutex<SharedState>>, input: std.
     let raw = j_i64(input, "enabled", -1)
     if raw != 0 && raw != 1 { return .Err(api_err("validation", "enabled must be 0 or 1")) }
     let enabled = raw == 1
+    db_put("settings", "scheduler_enabled", if enabled { "1".clone() } else { "0".clone() })?
     Shared.with_mutex(store, |mut s: SharedState| { s.scheduler_enabled = enabled })
-    let _ = db_put("settings", "scheduler_enabled", if enabled { "1".clone() } else { "0".clone() })
     activity_add(store, "scheduler", if enabled { "Scheduler enabled" } else { "Scheduler disabled" }, jnull())?
     .Ok(ok_json(jnull()))
 }
@@ -1306,7 +1339,14 @@ pub fn action_update_jobs(store: Shared<Mutex<SharedState>>, input: std.json.Val
         let n: u64 = 0
         for i in 0..s.active.len() {
             if job_selector_match(s.active[i].clone(), sel_id.clone(), sel_event.clone(), sel_cat.clone(), sel_plugin.clone()) {
-                s.active[i] = apply_job_updates(s.active[i].clone(), upd.clone()); n += 1
+                let old = s.active[i].clone()
+                let updated = apply_job_updates(old.clone(), upd.clone())
+                if updated.retries != old.retries {
+                    let used_attempts = if old.attempts > 0u64 { old.attempts - 1u64 } else { 0u64 }
+                    updated.retries_left = if updated.retries > used_attempts { updated.retries - used_attempts } else { 0u64 }
+                }
+                s.active[i] = updated
+                n += 1
             }
         }
         for i in 0..s.queue.len() {
@@ -1408,6 +1448,19 @@ pub fn scheduler_pass(store: Shared<Mutex<SharedState>>, minute_ts: i64) -> Resu
                     mut_new_cursor = due[due.len() - 1u64]
                 }
             } else {
+                if minute_ts > old_cursor + 60i64 {
+                    let missed = skcheduler.core.matching_minutes_between(timing, old_cursor, minute_ts - 60i64, tz, 10u64)
+                    if missed.len() > 0u64 {
+                        let a = seed_activity(mut s, "warning", "Skipped missed scheduled minute(s) for event: ${e.title}")
+                        s.activity.push(a.clone())
+                        let cap = s.settings.list_row_max
+                        if cap > 0 && s.activity.len() > cap {
+                            let drop = s.activity.len() - cap
+                            s.activity = s.activity.slice(drop, s.activity.len())
+                        }
+                        let _ = db_put("activity", a.id, std.json.encode(a))
+                    }
+                }
                 let lp = skcheduler.core.local_parts(minute_ts, tz)
                 if skcheduler.core.matches_civil(timing, lp.year, lp.month, lp.day, lp.weekday, lp.hour, lp.minute) {
                     let job = make_job(mut s, e.clone(), c.clone(), p.clone(), "Scheduler".clone(), minute_ts, jnull(), now_f)
@@ -1524,7 +1577,7 @@ pub fn finalize_attempt(store: Shared<Mutex<SharedState>>, job_in: Job, aborted:
         db_put("history", job.id.clone(), std.json.encode(job.clone()))?
         let dropped = state_trim_history_ids(mut s)
         for di in 0..dropped.len() { db_del("history", dropped[di].clone())? }
-        let a = seed_activity(s, "job", "Job ${job.status} (code ${job.code}): ${job.event_title} [${job.id}]")
+        let a = seed_activity(mut s, "job", "Job ${job.status} (code ${job.code}): ${job.event_title} [${job.id}]")
         s.activity.push(a.clone())
         let cap = s.settings.list_row_max
         if cap > 0 && s.activity.len() > cap {
@@ -1562,8 +1615,13 @@ pub fn fail_launch(store: Shared<Mutex<SharedState>>, job_in: Job, reason: str, 
         db_put("history", job.id.clone(), std.json.encode(job.clone()))?
         let dropped = state_trim_history_ids(mut s)
         for di in 0..dropped.len() { db_del("history", dropped[di].clone())? }
-        let a = seed_activity(s, "job", "Failed to launch job ${job.id}: $reason")
+        let a = seed_activity(mut s, "job", "Failed to launch job ${job.id}: $reason")
         s.activity.push(a.clone())
+        let cap = s.settings.list_row_max
+        if cap > 0 && s.activity.len() > cap {
+            let drop = s.activity.len() - cap
+            s.activity = s.activity.slice(drop, s.activity.len())
+        }
         db_put("activity", a.id, std.json.encode(a))?
         .Ok(())
     })?

@@ -280,7 +280,7 @@ pub fn serve_with_store(store: Shared<Mutex<SharedState>>, data_dir: str, port: 
                     _ => false,
                 }
                 running.drain_with(|move a: Active| {
-                    let Active { id: _, job: _, child, outbuf: _, errbuf: _, plugin_complete: _ } = move a
+                    let Active { id: _, job: _, child, outbuf: _, errbuf: _, plugin_complete: _, complete_since_ms: _, last_sample_ms: _, last_cpu_ticks: _, over_cpu_since_ms: _, over_mem_since_ms: _ } = move a
                     std.sys.IoChild.abort(move child)
                 })
                 served = ok
@@ -358,20 +358,32 @@ pub fn import_mode(data_dir: str, args: Vec<str>) -> u8 needs { sql.Db, std.sys.
     ensure_dir(data_dir.clone())
     let done: bool = try {
         store_init()?
-        store_clear("event")?
-        store_clear("category")?
-        store_clear("plugin")?
-        store_clear("api_key")?
-        store_clear("cursor")?
-        for e in bundle.events { store_put("event", e.id.clone(), std.json.encode(e))? }
-        for c in bundle.categories { store_put("category", c.id.clone(), std.json.encode(c))? }
-        for p in bundle.plugins { store_put("plugin", p.id.clone(), std.json.encode(p))? }
-        for k in bundle.api_keys { store_put("api_key", k.id.clone(), std.json.encode(k))? }
-        store_put("settings", "settings", std.json.encode(bundle.settings.clone()))?
-        let imported_url = bundle.settings.base_app_url.trim().clone()
-        store_put("settings", "base_app_url_explicit", if imported_url.is_empty() { "0".clone() } else { "1".clone() })?
-        std.sys.Stdio.eprintln("Imported ${bundle.events.len()} events, ${bundle.categories.len()} categories and ${bundle.plugins.len()} plugins. Restart skchedulerd to load them.")
-        true
+        sql.exec_script("BEGIN IMMEDIATE")?
+        let inner_ok: bool = try {
+            store_clear("event")?
+            store_clear("category")?
+            store_clear("plugin")?
+            store_clear("api_key")?
+            store_clear("cursor")?
+            for e in bundle.events { store_put("event", e.id.clone(), std.json.encode(e))? }
+            for c in bundle.categories { store_put("category", c.id.clone(), std.json.encode(c))? }
+            for p in bundle.plugins { store_put("plugin", p.id.clone(), std.json.encode(p))? }
+            for k in bundle.api_keys { store_put("api_key", k.id.clone(), std.json.encode(k))? }
+            store_put("settings", "settings", std.json.encode(bundle.settings.clone()))?
+            let imported_url = bundle.settings.base_app_url.trim().clone()
+            store_put("settings", "base_app_url_explicit", if imported_url.is_empty() { "0".clone() } else { "1".clone() })?
+            true
+        } catch {
+            _ => false,
+        }
+        if inner_ok {
+            sql.exec_script("COMMIT")?
+            std.sys.Stdio.eprintln("Imported ${bundle.events.len()} events, ${bundle.categories.len()} categories and ${bundle.plugins.len()} plugins. Restart skchedulerd to load them.")
+            true
+        } else {
+            let _ = try { sql.exec_script("ROLLBACK")?; true } catch { _ => false }
+            false
+        }
     } catch {
         _ => false,
     }

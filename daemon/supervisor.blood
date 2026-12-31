@@ -11,6 +11,7 @@ pub struct Active {
     pub outbuf: std.bytes.Bytes
     pub errbuf: std.bytes.Bytes
     pub plugin_complete: bool
+    pub complete_since_ms: u64
     pub last_sample_ms: u64
     pub last_cpu_ticks: u64
     pub over_cpu_since_ms: u64
@@ -25,6 +26,7 @@ pub fn active_new(job: Job, move child: std.sys.IoChild) -> Active {
         outbuf: std.bytes.Bytes.new(),
         errbuf: std.bytes.Bytes.new(),
         plugin_complete: false,
+        complete_since_ms: 0u64,
         last_sample_ms: 0u64,
         last_cpu_ticks: 0u64,
         over_cpu_since_ms: 0u64,
@@ -68,9 +70,13 @@ pub fn pump_active(mut a: Active, shell_builtin: bool) needs { std.sys.Process, 
         }
         if got == 0u64 { break }
         log_append_bytes(a.job.log_file.clone(), chunk.view_of())
+        a.errbuf.push_bytes(chunk.view_of())
+        if a.errbuf.len() > 1024u64 {
+            a.errbuf.consume(a.errbuf.len() - 512u64)
+        }
         read_err += got
     }
-    // Process complete stdout lines; leave any partial trailing line for the next pump.
+    // Process complete stdout lines; stop accepting protocol updates once complete is received.
     let mut_consumed: u64 = 0
     let buf = a.outbuf.clone()
     let raw = buf.view_of()
@@ -80,15 +86,16 @@ pub fn pump_active(mut a: Active, shell_builtin: bool) needs { std.sys.Process, 
             .Some(p) => p,
             .None => break,
         }
-        let line_opt: Option<str> = try {
-            Option.Some(a.outbuf.to_str_range(mut_start, nl)?)
-        } catch {
-            _ => Option.None,
-        }
-        if line_opt is .Some(line) {
-            let done = apply_stdout_line(mut a.job, line.clone(), shell_builtin)
-            if done { a.plugin_complete = true }
-            log_append_text(a.job.log_file.clone(), "") // keep helper referenced; line is already in the raw log
+        if !a.plugin_complete {
+            let line_opt: Option<str> = try {
+                Option.Some(a.outbuf.to_str_range(mut_start, nl)?)
+            } catch {
+                _ => Option.None,
+            }
+            if line_opt is .Some(line) {
+                let done = apply_stdout_line(mut a.job, line.clone(), shell_builtin)
+                if done { a.plugin_complete = true }
+            }
         }
         mut_start = nl + 1u64
         mut_consumed = mut_start
@@ -214,6 +221,10 @@ pub fn tick_step(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>) ->
             match state_find_plugin(s, a.job.plugin) { .Some(i) => s.plugins[i].executable == "builtin:shell", .None => false }
         })
         pump_active(mut a, shell_builtin)
+        if a.plugin_complete && a.complete_since_ms == 0u64 {
+            a.complete_since_ms = wall_ms
+        }
+        let over_complete_grace = a.plugin_complete && a.complete_since_ms > 0u64 && wall_ms >= a.complete_since_ms + 2_000u64
         a.job.elapsed = if a.job.time_start > 0.0 && now_f > a.job.time_start { now_f - a.job.time_start } else { 0.0 }
         let abort_req = aborting.contains(a.id.clone())
         let over_timeout = a.job.timeout > 0 && a.job.elapsed >= a.job.timeout.to_f64()
@@ -255,7 +266,7 @@ pub fn tick_step(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>) ->
         } catch {
             _ => Option.Some(std.sys.Exit.Unknown),
         }
-        if abort_req || over_timeout || over_log || over_cpu || over_mem {
+        if abort_req || over_timeout || over_log || over_cpu || over_mem || over_complete_grace {
             std.sys.IoChild.abort(move a.child)
             // One last pump cannot read a closed handle; finalize from what we have.
             a.job.log_file_size = file_size(a.job.log_file.clone())
@@ -267,8 +278,10 @@ pub fn tick_step(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>) ->
                     else if over_log { "Job exceeded log size limit".clone() }
                     else { "Job aborted by user".clone() }
             }
-            let _ = finalize_attempt(store, a.job.clone(), abort_req || over_log || over_cpu || over_mem, over_timeout, now_f)
+            let force_aborted = !over_complete_grace && (abort_req || over_log || over_cpu || over_mem)
+            let _ = finalize_attempt(store, a.job.clone(), force_aborted, !over_complete_grace && over_timeout, now_f)
         } else if exited is .Some(ex) {
+            pump_active(mut a, shell_builtin)
             let exit: std.sys.Exit = try {
                 std.sys.IoChild.close_exit(move a.child)?
             } catch {
@@ -278,6 +291,12 @@ pub fn tick_step(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>) ->
                 match exit {
                     std.sys.Exit.Code { code } => {
                         a.job.code = code.to_i64()
+                        if a.job.code != 0i64 && a.job.description.is_empty() && a.errbuf.len() > 0u64 {
+                            let tail = std.text.from_utf8_lossy(a.errbuf.view_of()).trim().clone()
+                            if tail.len() > 0u64 {
+                                a.job.description = "Plugin exited with code ${a.job.code}: ${tail}".clone()
+                            }
+                        }
                     },
                     std.sys.Exit.Signal { number } => {
                         a.job.code = 999i64

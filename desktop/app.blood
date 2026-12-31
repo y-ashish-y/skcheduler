@@ -16,7 +16,7 @@ namespace skcheduler.desktop
 @derive(Copy, Eq) pub enum PluginParamField { Id, Label, Kind, Value, Menu, Size }
 @derive(Copy, Eq) pub enum SettingsField {
     SmtpHostname, SmtpPort, SmtpUser, SmtpPass, EmailFrom, BaseAppUrl,
-    UniversalWebHook, MaxJobs, ListRowMax, JobDataExpireDays, DefaultTimeout,
+    UniversalWebHook, MaxJobs, ListRowMax, JobDataExpireDays, DefaultTimeout, DefaultEnv,
 }
 @derive(Copy, Eq) pub enum KeyPriv {
     Admin, CreateEvents, EditEvents, DeleteEvents, RunEvents, AbortEvents,
@@ -118,6 +118,7 @@ pub enum Msg {
     // Settings
     SettingsEdit { field: SettingsField, text: str }
     SettingsToggleTls
+    SettingsClearSmtpPass
     SettingsSave
 }
 
@@ -250,6 +251,8 @@ pub struct SettingsForm {
     pub list_row_max: str = "0"
     pub job_data_expire_days: str = "0"
     pub default_timeout: str = "0"
+    pub default_env: str = ""
+    pub clear_smtp_pass: bool = false
 }
 
 pub struct App {
@@ -295,11 +298,13 @@ pub struct App {
     pub cat_form_open: bool = false
     pub cat_form: CategoryForm = CategoryForm {}
     pub cat_is_new: bool = true
+    pub pending_delete_category: str = ""
     // plugins
     pub plugins: Vec<PluginRow> = []
     pub plugin_form_open: bool = false
     pub plugin_form: PluginForm = PluginForm {}
     pub plugin_is_new: bool = true
+    pub pending_delete_plugin: str = ""
     // activity
     pub activity: Vec<ActivityRow> = []
     pub activity_offset: u64 = 0u64
@@ -309,6 +314,7 @@ pub struct App {
     pub key_form_open: bool = false
     pub key_form: ApiKeyForm = ApiKeyForm {}
     pub new_api_key: str = ""
+    pub pending_delete_key: str = ""
     // MCP setup
     pub mcp_hide_key: bool = false
     // settings
@@ -927,6 +933,8 @@ fn load_settings(mut app: App) needs { http.Client } {
                 list_row_max: "${sd.list_row_max}"
                 job_data_expire_days: "${sd.job_data_expire_days}"
                 default_timeout: "${sd.default_timeout}"
+                default_env: sd.default_env
+                clear_smtp_pass: false
             }
             app.settings_gen += 1u64
         }
@@ -1174,11 +1182,19 @@ fn save_editor(mut app: App, run_after: bool) needs { http.Client } {
     }
     let id = if is_new { extract_id(r.body) } else { app.editor.id.clone() }
     if run_after {
-        let rr = call_api(mut app, "run_event", json_join([kv_str("id", id)]))
+        let rr = call_api(mut app, "run_event", json_join([kv_str("id", id.clone())]))
         if !rr.connected {
-            app.editor.error = "Event saved, but cannot reach daemon to run it"
+            app.editor.id = id
+            let msg = "Event saved, but cannot reach daemon to run it"
+            app.editor.error = msg.clone()
+            note_warn(mut app, msg)
+            return
         } else if !rr.ok {
-            app.editor.error = "Event saved, but run failed: ${rr.error}"
+            app.editor.id = id
+            let msg = "Event saved, but run failed: ${rr.error}"
+            app.editor.error = msg.clone()
+            note_warn(mut app, msg)
+            return
         }
     }
     app.editor_open = false
@@ -1325,11 +1341,26 @@ fn save_category(mut app: App) needs { http.Client } {
         app.cat_form.error = "Title is required"
         return
     }
-    let max_concurrent = u64_or(f.max_concurrent, 0u64)
-    let cpu_limit = u64_or(f.cpu_limit, 0u64)
-    let cpu_sustain = u64_or(f.cpu_sustain, 0u64)
-    let memory_limit = u64_or(f.memory_limit, 0u64)
-    let memory_sustain = u64_or(f.memory_sustain, 0u64)
+    let max_concurrent = match parse_required_u64(f.max_concurrent, "Max concurrent") {
+        .Ok(n) => n
+        .Err(e) => { app.cat_form.error = e; return }
+    }
+    let cpu_limit = match parse_required_u64(f.cpu_limit, "CPU limit") {
+        .Ok(n) => n
+        .Err(e) => { app.cat_form.error = e; return }
+    }
+    let cpu_sustain = match parse_required_u64(f.cpu_sustain, "CPU sustain") {
+        .Ok(n) => n
+        .Err(e) => { app.cat_form.error = e; return }
+    }
+    let memory_limit = match parse_required_u64(f.memory_limit, "Memory limit") {
+        .Ok(n) => n
+        .Err(e) => { app.cat_form.error = e; return }
+    }
+    let memory_sustain = match parse_required_u64(f.memory_sustain, "Memory sustain") {
+        .Ok(n) => n
+        .Err(e) => { app.cat_form.error = e; return }
+    }
     let parts: Vec<str> = []
     if !app.cat_is_new { parts.push(kv_str("id", f.id)) }
     parts.push(kv_str("title", f.title.trim()))
@@ -1415,7 +1446,7 @@ fn open_edit_plugin(mut app: App, id: str) {
     }
 }
 
-fn plugin_params_json(params: Vec<ParamEdit>) -> str {
+fn plugin_params_json(params: Vec<ParamEdit>) -> Result<str, str> {
     let out = "["
     let first = true
     let i: u64 = 0u64
@@ -1425,20 +1456,21 @@ fn plugin_params_json(params: Vec<ParamEdit>) -> str {
                 if !first { out.push(",") }
                 first = false
                 let kind = if p.kind.trim().len() > 0 { p.kind.trim() } else { "text" }
+                let size = parse_required_u64(p.size, "Parameter size")?
                 let parts: Vec<str> = []
                 parts.push(kv_str("id", p.id.trim()))
                 parts.push(kv_str("label", p.label))
                 parts.push(kv_str("type", kind))
                 parts.push(kv_str("value", p.value))
                 parts.push(kv_str("menu", p.menu))
-                parts.push(kv_u64("size", u64_or(p.size, 0u64)))
+                parts.push(kv_u64("size", size))
                 out.push(json_join(parts))
             }
         }
         i += 1u64
     }
     out.push("]")
-    out
+    .Ok(out)
 }
 
 fn save_plugin(mut app: App) needs { http.Client } {
@@ -1460,7 +1492,11 @@ fn save_plugin(mut app: App) needs { http.Client } {
     parts.push(kv_str("title", f.title.trim()))
     parts.push(kv_bool("enabled", f.enabled))
     parts.push(kv_str("executable", f.executable.trim()))
-    parts.push(kv_raw("params", plugin_params_json(f.params)))
+    let params_json = match plugin_params_json(f.params) {
+        .Ok(pj) => pj
+        .Err(e) => { app.plugin_form.error = e; return }
+    }
+    parts.push(kv_raw("params", params_json))
     parts.push(kv_str("cwd", f.cwd.trim()))
     parts.push(kv_str("uid", f.uid.trim()))
     parts.push(kv_str("notes", f.notes))
@@ -1566,21 +1602,48 @@ fn delete_api_key(mut app: App, id: str) needs { http.Client } {
 
 fn save_settings(mut app: App) needs { http.Client } {
     let f = app.settings
+    let smtp_port = match parse_required_u64(f.smtp_port, "SMTP port") {
+        .Ok(n) => n
+        .Err(e) => { note_error(mut app, e); return }
+    }
+    if smtp_port > 65535u64 {
+        note_error(mut app, "SMTP port must be between 0 and 65535")
+        return
+    }
+    let max_jobs = match parse_required_u64(f.max_jobs, "Max jobs") {
+        .Ok(n) => n
+        .Err(e) => { note_error(mut app, e); return }
+    }
+    let list_row_max = match parse_required_u64(f.list_row_max, "list_row_max") {
+        .Ok(n) => n
+        .Err(e) => { note_error(mut app, e); return }
+    }
+    let job_data_expire_days = match parse_required_u64(f.job_data_expire_days, "job_data_expire_days") {
+        .Ok(n) => n
+        .Err(e) => { note_error(mut app, e); return }
+    }
+    let default_timeout = match parse_required_u64(f.default_timeout, "Default timeout") {
+        .Ok(n) => n
+        .Err(e) => { note_error(mut app, e); return }
+    }
     let parts: Vec<str> = []
     parts.push(kv_str("smtp_hostname", f.smtp_hostname.trim()))
-    parts.push(kv_u64("smtp_port", u64_or(f.smtp_port, 0u64)))
+    parts.push(kv_u64("smtp_port", smtp_port))
     parts.push(kv_str("smtp_user", f.smtp_user.trim()))
-    if f.smtp_pass.len() > 0 {
+    if f.clear_smtp_pass {
+        parts.push(kv_str("smtp_pass", ""))
+    } else if f.smtp_pass.len() > 0 {
         parts.push(kv_str("smtp_pass", f.smtp_pass))
     }
     parts.push(kv_bool("smtp_tls", f.smtp_tls))
     parts.push(kv_str("email_from", f.email_from.trim()))
     parts.push(kv_str("base_app_url", f.base_app_url.trim()))
     parts.push(kv_str("universal_web_hook", f.universal_web_hook.trim()))
-    parts.push(kv_u64("max_jobs", u64_or(f.max_jobs, 0u64)))
-    parts.push(kv_u64("list_row_max", u64_or(f.list_row_max, 0u64)))
-    parts.push(kv_u64("job_data_expire_days", u64_or(f.job_data_expire_days, 0u64)))
-    parts.push(kv_u64("default_timeout", u64_or(f.default_timeout, 0u64)))
+    parts.push(kv_u64("max_jobs", max_jobs))
+    parts.push(kv_u64("list_row_max", list_row_max))
+    parts.push(kv_u64("job_data_expire_days", job_data_expire_days))
+    parts.push(kv_u64("default_timeout", default_timeout))
+    parts.push(kv_str("default_env", f.default_env))
     let r = call_api(mut app, "update_settings", json_join(parts))
     if !r.connected { return }
     if !r.ok { note_error(mut app, r.error); return }
@@ -1855,7 +1918,14 @@ pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http
         }
         .NewCategory => { open_new_category(mut app) }
         .EditCategory { id } => { open_edit_category(mut app, id) }
-        .DeleteCategory { id } => { delete_category(mut app, id) }
+        .DeleteCategory { id } => {
+            if app.pending_delete_category == id {
+                app.pending_delete_category = ""
+                delete_category(mut app, id)
+            } else {
+                app.pending_delete_category = id
+            }
+        }
         .CatFieldEdit { field, text } => {
             match field {
                 .Title => app.cat_form.title = text
@@ -1879,7 +1949,14 @@ pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http
         }
         .NewPlugin => { open_new_plugin(mut app) }
         .EditPlugin { id } => { open_edit_plugin(mut app, id) }
-        .DeletePlugin { id } => { delete_plugin(mut app, id) }
+        .DeletePlugin { id } => {
+            if app.pending_delete_plugin == id {
+                app.pending_delete_plugin = ""
+                delete_plugin(mut app, id)
+            } else {
+                app.pending_delete_plugin = id
+            }
+        }
         .PluginFieldEdit { field, text } => {
             match field {
                 .Id => app.plugin_form.id = text
@@ -1953,7 +2030,14 @@ pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http
             app.key_form.error = ""
         }
         .ApiKeyToggle { id } => { toggle_api_key(mut app, id) }
-        .ApiKeyDelete { id } => { delete_api_key(mut app, id) }
+        .ApiKeyDelete { id } => {
+            if app.pending_delete_key == id {
+                app.pending_delete_key = ""
+                delete_api_key(mut app, id)
+            } else {
+                app.pending_delete_key = id
+            }
+        }
         .DismissNewKey => { app.new_api_key = "" }
         .ToggleMcpKey => { app.mcp_hide_key = !app.mcp_hide_key }
         .SettingsEdit { field, text } => {
@@ -1961,7 +2045,10 @@ pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http
                 .SmtpHostname => app.settings.smtp_hostname = text
                 .SmtpPort => app.settings.smtp_port = text
                 .SmtpUser => app.settings.smtp_user = text
-                .SmtpPass => app.settings.smtp_pass = text
+                .SmtpPass => {
+                    app.settings.smtp_pass = text
+                    app.settings.clear_smtp_pass = false
+                }
                 .EmailFrom => app.settings.email_from = text
                 .BaseAppUrl => app.settings.base_app_url = text
                 .UniversalWebHook => app.settings.universal_web_hook = text
@@ -1969,9 +2056,14 @@ pub fn update(mut app: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { http
                 .ListRowMax => app.settings.list_row_max = text
                 .JobDataExpireDays => app.settings.job_data_expire_days = text
                 .DefaultTimeout => app.settings.default_timeout = text
+                .DefaultEnv => app.settings.default_env = text
             }
         }
         .SettingsToggleTls => { app.settings.smtp_tls = !app.settings.smtp_tls }
+        .SettingsClearSmtpPass => {
+            app.settings.clear_smtp_pass = !app.settings.clear_smtp_pass
+            if app.settings.clear_smtp_pass { app.settings.smtp_pass = "" }
+        }
         .SettingsSave => { save_settings(mut app) }
     }
 }
