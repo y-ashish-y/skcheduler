@@ -253,7 +253,7 @@ pub fn mcp_result_from_value(value: std.json.Value, is_error: bool) -> mcp.Tool.
     }
 }
 
-priv fn mcp_existing_event(store: Shared<Mutex<SharedState>>, caller: ApiKey, id: str) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+priv fn mcp_existing_event(store: Shared<Mutex<SharedState>>, caller: ApiKey, id: str) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, std.sys.Process, std.sys.Env } {
     let q = std.json.object()
     q.push("id", jstrv(id))
     match dispatch_action("get_event".clone(), q.finish(), caller, store) {
@@ -264,7 +264,7 @@ priv fn mcp_existing_event(store: Shared<Mutex<SharedState>>, caller: ApiKey, id
 
 // Reads the optional script_path argument on create_schedule/update_schedule into params.script.
 // On update, existing plugin and non-script params are preserved when params is not supplied.
-pub fn mcp_apply_script_path(store: Shared<Mutex<SharedState>>, caller: ApiKey, name: str, args: std.json.Value) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+pub fn mcp_apply_script_path(store: Shared<Mutex<SharedState>>, caller: ApiKey, name: str, args: std.json.Value) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, std.sys.Process, std.sys.Env } {
     if !(name == "create_schedule" || name == "update_schedule") { return .Ok(args.clone()) }
     if !j_has(args.clone(), "script_path") { return .Ok(args.clone()) }
 
@@ -332,7 +332,7 @@ pub fn mcp_apply_script_path(store: Shared<Mutex<SharedState>>, caller: ApiKey, 
     .Ok(out.finish())
 }
 
-pub fn mcp_execute_tool(store: Shared<Mutex<SharedState>>, caller: ApiKey, name: str, arguments_raw: str) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+pub fn mcp_execute_tool(store: Shared<Mutex<SharedState>>, caller: ApiKey, name: str, arguments_raw: str) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, std.sys.Process, std.sys.Env } {
     let args = std.json.Value.parse(arguments_raw) ?? .Null
     let arg_err = mcp_validate_arguments(name, args.clone())
     if arg_err.len() > 0u64 { return mcp_result_from_value(err_json("validation", arg_err), true) }

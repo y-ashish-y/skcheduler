@@ -94,12 +94,14 @@ if [ -n "${HEADERS:-}" ]; then
   oldifs=$IFS
   IFS='
 '
+  set -f
   for line in ${HEADERS}; do
     IFS=$oldifs
     [ -n "$line" ] && set -- "$@" -H "$line"
     IFS='
 '
   done
+  set +f
   IFS=$oldifs
 fi
 if [ "$method" = "POST" ] || [ "$method" = "PUT" ] || [ "$method" = "PATCH" ]; then
@@ -439,6 +441,7 @@ pub fn send_webhook(raw_url: str, job: Job, action: str, base_url: str) needs { 
     if !(url.starts_with("http://") || url.starts_with("https://")) { return }
     let payload = webhook_payload(job.clone(), action.clone(), base_url)
     let args: Vec<str> = [
+        "--connect-timeout".clone(), "2".clone(),
         "-m".clone(), "5".clone(), "-X".clone(), "POST".clone(),
         "-H".clone(), "Content-Type: application/json".clone(),
         "--data-raw".clone(), payload,
@@ -448,25 +451,52 @@ pub fn send_webhook(raw_url: str, job: Job, action: str, base_url: str) needs { 
     let _ = run_curl(args)
 }
 
-pub fn send_email(settings: Settings, job: Job, recipients: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+fn strip_crlf(s: str) -> str {
+    s.replace("\r", " ").replace("\n", " ")
+}
+
+fn curl_cfg_escape(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "").replace("\n", "")
+}
+
+pub fn send_email(settings: Settings, job: Job, recipients: str, data_dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     if settings.smtp_hostname.trim().len() == 0 { return }
-    let rcpts = split_commas(recipients)
+    let clean_rcpts = strip_crlf(recipients)
+    let rcpts = split_commas(clean_rcpts)
     if rcpts.len() == 0 { return }
-    let subject = if job.code == 0 { "skcheduler Job Succeeded: ${job.event_title}" } else { "skcheduler Job Failed: ${job.event_title}" }
+    let safe_from = strip_crlf(settings.email_from)
+    let safe_title = strip_crlf(job.event_title)
+    let subject = if job.code == 0 { "skcheduler Job Succeeded: ${safe_title}" } else { "skcheduler Job Failed: ${safe_title}" }
     let body = "Job ID: ${job.id}\nEvent: ${job.event_title}\nStatus: ${job.status}\nCode: ${job.code}\nDescription: ${job.description}\nHostname: ${job.hostname}\nElapsed: ${job.elapsed}s\n"
-    let msg = "From: ${settings.email_from}\r\nTo: ${recipients}\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}"
-    let dir = "/tmp"
-    let tmp = "${dir}/sk-mail-${job.id}-${now_ms()}.txt"
-    let _ = try { std.sys.Fs.write(tmp, std.bytes.of_str(msg))? } catch { _ => () }
-    // Build curl argv: smtp URL, from, recipients, optional STARTTLS and auth, upload.
-    let args: Vec<str> = []
+    let msg = "From: ${safe_from}\r\nTo: ${clean_rcpts}\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}"
+    let dir = if data_dir.len() > 0 { data_dir.clone() } else { "/tmp".clone() }
+    let stamp = now_ms()
+    let tmp = "${dir}/tmp-mail-${job.id}-${stamp}.txt"
+    let wrote_tmp = try { std.sys.Fs.write(tmp.clone(), std.bytes.of_str(msg))?; true } catch { _ => false }
+    if !wrote_tmp { return }
+    defer { let _ = try { std.sys.Fs.remove(tmp.clone())?; true } catch { _ => false } }
+    // Build curl argv: bounded timeouts, smtp URL, from, recipients, optional STARTTLS and auth via -K.
+    let args: Vec<str> = ["--connect-timeout".clone(), "3".clone(), "-m".clone(), "5".clone()]
     let port = if settings.smtp_port > 0 { settings.smtp_port } else { 25 }
     let url = if settings.smtp_tls { "smtps://${settings.smtp_hostname}:${port}" } else { "smtp://${settings.smtp_hostname}:${port}" }
     args.push("--url".clone()); args.push(url)
-    args.push("--mail-from".clone()); args.push(settings.email_from.clone())
+    args.push("--mail-from".clone()); args.push(safe_from)
     for r in rcpts { args.push("--mail-rcpt".clone()); args.push(r.clone()) }
     if settings.smtp_tls { args.push("--ssl-reqd".clone()) }
-    if settings.smtp_user.len() > 0 { args.push("--user".clone()); args.push("${settings.smtp_user}:${settings.smtp_pass}") }
+    let cfg_path = ""
+    if settings.smtp_user.len() > 0 {
+        cfg_path = "${dir}/tmp-smtp-${job.id}-${stamp}.cfg"
+        let creds = "user = \"${curl_cfg_escape(settings.smtp_user)}:${curl_cfg_escape(settings.smtp_pass)}\"\n"
+        let wrote_cfg = try { std.sys.Fs.write(cfg_path.clone(), std.bytes.of_str(creds))?; true } catch { _ => false }
+        if wrote_cfg {
+            args.push("-K".clone()); args.push(cfg_path.clone())
+        }
+    }
+    defer {
+        if cfg_path.len() > 0 {
+            let _ = try { std.sys.Fs.remove(cfg_path.clone())?; true } catch { _ => false }
+        }
+    }
     args.push("--upload-file".clone()); args.push(tmp.clone())
     let _ = run_curl(args)
 }
@@ -524,6 +554,67 @@ pub fn split_ws(text: str) -> Vec<str> {
     out
 }
 
+fn is_all_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let raw = std.bytes.of_str(s)
+    for i in 0..raw.len() {
+        if raw[i] < 48u8 || raw[i] > 57u8 { return false }
+    }
+    true
+}
+
+// Parses (pgrp, utime+stime+cutime+cstime) from /proc/<pid>/stat.
+fn proc_stat_group_info(pid_str: str) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    let stat = try { std.sys.Fs.read_text("/proc/${pid_str}/stat")? } catch { _ => return .None }
+    let raw = std.bytes.of_str(stat)
+    let close: i64 = -1
+    for i in 0..raw.len() {
+        if raw[i] == 41u8 { close = i.to_i64() }
+    }
+    if close < 0 { return .None }
+    let tail = stat[close.to_u64() + 1u64..].trim()
+    let fields = split_ws(tail.clone())
+    // fields[0] is state (field 3); pgrp is field 5 -> index 2; utime..cstime are indices 11..14.
+    if fields.len() < 15u64 { return .None }
+    let pgrp = try { std.num.parse_u64(fields[2].clone())? } catch { _ => return .None }
+    let ut = try { std.num.parse_u64(fields[11].clone())? } catch { _ => return .None }
+    let st = try { std.num.parse_u64(fields[12].clone())? } catch { _ => return .None }
+    let cut = try { std.num.parse_u64(fields[13].clone())? } catch { _ => return .None }
+    let cst = try { std.num.parse_u64(fields[14].clone())? } catch { _ => return .None }
+    .Some((pgrp, ut + st + cut + cst))
+}
+
+fn proc_rss_bytes(pid_str: str) -> Option<u64> needs { std.sys.Fs } {
+    let statm = try { std.sys.Fs.read_text("/proc/${pid_str}/statm")? } catch { _ => return .None }
+    let mfields = split_ws(statm.clone())
+    if mfields.len() < 2u64 { return .None }
+    let rss_pages = try { std.num.parse_u64(mfields[1].clone())? } catch { _ => return .None }
+    .Some(rss_pages * 4096u64)
+}
+
+// Sums (cpu_ticks, resident_bytes) across every live process in process group `pgid`
+// (including children/grandchildren spawned by a shell job).
+pub fn proc_group_sample(pgid: u64) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    if pgid == 0u64 { return .None }
+    let entries = try { std.sys.Fs.list("/proc")? } catch { _ => return proc_sample(pgid) }
+    let total_ticks: u64 = 0u64
+    let total_rss: u64 = 0u64
+    let found = false
+    for de in entries {
+        if !(de.kind is .Dir) || !is_all_digits(de.name) { continue }
+        if proc_stat_group_info(de.name) is .Some(info) {
+            let (pgrp, ticks) = info
+            if pgrp != pgid { continue }
+            total_ticks += ticks
+            if proc_rss_bytes(de.name) is .Some(rss) {
+                total_rss += rss
+            }
+            found = true
+        }
+    }
+    if found { .Some((total_ticks, total_rss)) } else { .None }
+}
+
 // Returns (utime+stime clock ticks, resident bytes) for a pid from /proc, or None if gone.
 pub fn proc_sample(pid: u64) -> Option<(u64, u64)> needs { std.sys.Fs } {
     let statm_path = "/proc/${pid}/statm"
@@ -574,5 +665,14 @@ test "proc_sample reads this test process" {
         let pid = std.sys.Process.pid().to_u64()
         let sampled = proc_sample(pid)
         assert sampled is .Some(_)
+        if proc_stat_group_info("${pid}") is .Some(info) {
+            let (pgrp, _) = info
+            let grp = proc_group_sample(pgrp)
+            assert grp is .Some(_)
+            if grp is .Some(g) {
+                let (_, grp_rss) = g
+                assert grp_rss > 0u64
+            }
+        }
     }
 }

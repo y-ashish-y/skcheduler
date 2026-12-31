@@ -24,12 +24,14 @@ if [ -n "${HEADERS:-}" ]; then
   oldifs=$IFS
   IFS='
 '
+  set -f
   for line in ${HEADERS}; do
     IFS=$oldifs
     [ -n "$line" ] && set -- "$@" -H "$line"
     IFS='
 '
   done
+  set +f
   IFS=$oldifs
 fi
 if [ "$method" = "POST" ] || [ "$method" = "PUT" ] || [ "$method" = "PATCH" ]; then

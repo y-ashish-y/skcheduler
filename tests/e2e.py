@@ -679,6 +679,20 @@ def scenario_event_lifecycle(api, ctx):
     # Disable again so minutes:[0] cannot fire during the rest of the suite.
     api.ok("update_event", {"id": eid, "enabled": False})
 
+    # Crontab timing input must be normalized to dimension arrays.
+    cron_eid = create_event(
+        api,
+        title="E2E Crontab Normalize",
+        plugin="shell",
+        category="general",
+        enabled=False,
+        timing={"crontab": "0 9 * * *"},
+        params={"script": "echo cron"},
+    )
+    cron_ev = api.ok("get_event", {"id": cron_eid})["event"]
+    assert cron_ev.get("timing") == {"hours": [9], "minutes": [0]}, (
+        f"crontab timing was not normalized: {cron_ev.get('timing')!r}")
+
     bad_cases = [
         ("missing title", {"plugin": "shell", "params": {"script": "echo x"}}),
         ("unknown plugin", {
@@ -1116,6 +1130,51 @@ def scenario_timeout_abort(api, ctx):
 
     # Aborting a completed job must fail.
     api.err("abort_job", {"id": timeout_jid})
+
+    # Memory limit must count child processes in the job's process group (not just /bin/sh).
+    mem_eid = create_event(
+        api,
+        title="E2E Group Memory Limit",
+        plugin="shell",
+        category="general",
+        enabled=True,
+        memory_limit=30 * 1024 * 1024,
+        memory_sustain=0,
+        params={
+            "script": (
+                "python3 -c \"import time; x = bytearray(60 * 1024 * 1024); time.sleep(10)\"\n"
+                "echo should-not-finish\n"
+            )
+        },
+    )
+    mem_jid = api.ok("run_event", {"id": mem_eid})["ids"][0]
+    mem_job = wait_job(api, mem_jid, timeout=10.0)
+    assert str(mem_job.get("status", "")).lower() == "aborted", (
+        f"group memory limit did not abort job: {mem_job!r}")
+    assert "memory" in str(mem_job.get("description", "")).lower(), (
+        f"expected memory limit description: {mem_job!r}")
+
+    # Log-size limit must work even when the log contains non-UTF-8 bytes.
+    binlog_eid = create_event(
+        api,
+        title="E2E Binary Log Limit",
+        plugin="shell",
+        category="general",
+        enabled=True,
+        log_max_size=100,
+        params={
+            "script": (
+                "printf '\\377\\376'\n"
+                "python3 -c \"import sys, time; sys.stdout.write('A' * 500); sys.stdout.flush(); time.sleep(5)\"\n"
+            )
+        },
+    )
+    binlog_jid = api.ok("run_event", {"id": binlog_eid})["ids"][0]
+    binlog_job = wait_job(api, binlog_jid, timeout=10.0)
+    assert str(binlog_job.get("status", "")).lower() == "aborted", (
+        f"binary log did not enforce log_max_size: {binlog_job!r}")
+    assert as_int(binlog_job.get("log_file_size"), "log_file_size") > 100, (
+        f"expected non-zero log_file_size > 100: {binlog_job!r}")
 
 
 @scenario("concurrency + queue + flush_queue")

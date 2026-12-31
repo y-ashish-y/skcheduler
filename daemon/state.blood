@@ -59,6 +59,19 @@ pub fn random_id_hex(seed: u64, len: u64) -> str {
     skcheduler.core.random_id(seed, len)
 }
 
+// Cryptographically random lowercase hex secret (e.g. API keys).
+pub fn crypto_hex_key(len: u64) -> Result<str, str> needs { std.sys.Random } {
+    if len == 0u64 { return .Ok("") }
+    let nbytes = (len + 1u64) / 2u64
+    let raw = try {
+        std.sys.Random.bytes(nbytes)?
+    } catch {
+        _ => return .Err("Failed to read cryptographic random bytes".clone()),
+    }
+    let hex = std.enc.hex_str(raw.view_of())
+    if hex.len() > len { .Ok(hex[0u64..len].clone()) } else { .Ok(hex) }
+}
+
 @overflow(wrap)
 priv fn mix_seed(tick_ms: u64, seq: u64) -> u64 {
     (tick_ms * 1_000_003u64) + (seq * 0x9e3779b97f4a7c15u64) ^ (seq << 17)

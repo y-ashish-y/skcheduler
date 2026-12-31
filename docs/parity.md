@@ -24,7 +24,7 @@ Status: `done`, `partial` (working with a listed limitation), or `excluded` (out
 | Timeout | done | E2E 08 (kills plugin and grandchild); runtime re-checks every 100 ms |
 | Retries and retry delay | done | E2E 07 (fails once then succeeds); `retry_delay` schedules a later pending retry |
 | Abort job | done | E2E 08; active process group aborted via `IoChild.abort` |
-| CPU / memory / log-size limits with sustain | partial | Timeout/log and CPU/RAM limits abort the direct plugin process (manual checks: CPU 20%, RAM 30 MB). Grandchild CPU/RAM is not summed into the parent process total yet |
+| CPU / memory / log-size limits with sustain | done | CPU/RAM limits sum across the entire job process group (`pgrp == job.pid`, including shell children/grandchildren) via `/proc` every 500 ms; log-size uses `stat` (works with non-UTF-8 logs). Verified by E2E 08 (child process RSS cap + binary log cap) |
 | Detached jobs | partial | `detached` flag, env and UI control are stored/passed; children survive a daemon crash, but restart reconciliation of detached job state is not implemented |
 | Success / failure chain reactions | done | E2E 07 (`chain` and `chain_error` target jobs) |
 | Per-event and universal webhooks | done | E2E 10 (`job_start`/`job_complete`, custom `[header: ...]`); universal webhook fallback and launch-failure payloads implemented |
@@ -46,7 +46,7 @@ Status: `done`, `partial` (working with a listed limitation), or `excluded` (out
 | Built-in Shell plugin | done | E2E 05/08; scripts are written as files so shebang languages work (verified with Python scripts in resource-limit checks). Editor supports loading a script from a local file via **Choose File** (folder browser + typed path, UTF-8 <= 1 MiB); MCP mirrors this with `script_path` on `create_schedule`/`update_schedule` (verified by desktop picker test, E2E 15 and mcp-check) |
 | Built-in HTTP Request plugin | partial | Methods, URL, headers, body, timeout, redirects and success/error regex verified against a local HTTP server. SSL-cert bypass and Cronicle HTTP `chain_data` propagation/placeholder expansion are not implemented |
 | Plugin chain overrides / job update messages | partial | Plugin JSON `chain` / `chain_error` overrides work; `update_job` / `update_jobs` API works; in-band plugin `update_job` control is not handled |
-| Live job log, elapsed, CPU/memory fields | done | CPU/RAM sampled from `/proc` every 500 ms for the direct plugin process; log endpoint reads live files; UI refreshes active views |
+| Live job log, elapsed, CPU/memory fields | done | CPU/RAM summed across the job process group from `/proc` every 500 ms; log endpoint reads live files; UI refreshes active views |
 | Completed jobs history and event history | done | E2E 05/14; newest-first pagination |
 | Event stats (last 50, averages, success rate) | done | Verified manually via API; desktop Event Stats screen |
 | Activity log | done | Mutations, scheduler toggles and job completions recorded; `get_activity` newest-first; UI screen |

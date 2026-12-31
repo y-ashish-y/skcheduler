@@ -218,30 +218,31 @@ pub fn tick_step(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>) ->
         let abort_req = aborting.contains(a.id.clone())
         let over_timeout = a.job.timeout > 0 && a.job.elapsed >= a.job.timeout.to_f64()
         let over_log = a.job.log_max_size > 0 && file_size(a.job.log_file.clone()) > a.job.log_max_size
-        // Resource sampling: read /proc every 500 ms; enforce CPU/RAM limits with sustain windows.
+        // Resource sampling: sum CPU/RSS across the job's whole process group every 500 ms;
+        // enforce CPU/RAM limits with sustain windows.
         let over_cpu = false
         let over_mem = false
         if a.job.pid > 0 && (a.last_sample_ms == 0 || wall_ms >= a.last_sample_ms + 500u64) {
-            let smp = proc_sample(a.job.pid)
+            let smp = proc_group_sample(a.job.pid)
             if smp is .Some(pair) {
                 let (ticks, rss) = pair
+                a.job.mem = usage_add(a.job.mem.clone(), rss.to_f64())
+                if a.job.memory_limit > 0 && rss > a.job.memory_limit {
+                    if a.over_mem_since_ms == 0 { a.over_mem_since_ms = wall_ms }
+                    if wall_ms - a.over_mem_since_ms >= a.job.memory_sustain * 1000u64 { over_mem = true }
+                } else {
+                    a.over_mem_since_ms = 0
+                }
                 if a.last_sample_ms > 0 && wall_ms > a.last_sample_ms {
                     let dt_s = (wall_ms - a.last_sample_ms).to_f64() / 1000.0
                     let delta_ticks = if ticks >= a.last_cpu_ticks { ticks - a.last_cpu_ticks } else { 0u64 }
                     let cpu_pct = (delta_ticks.to_f64() / 100.0) / dt_s * 100.0
                     a.job.cpu = usage_add(a.job.cpu.clone(), cpu_pct)
-                    a.job.mem = usage_add(a.job.mem.clone(), rss.to_f64())
                     if a.job.cpu_limit > 0 && cpu_pct > a.job.cpu_limit.to_f64() {
                         if a.over_cpu_since_ms == 0 { a.over_cpu_since_ms = wall_ms }
                         if wall_ms - a.over_cpu_since_ms >= a.job.cpu_sustain * 1000u64 { over_cpu = true }
                     } else {
                         a.over_cpu_since_ms = 0
-                    }
-                    if a.job.memory_limit > 0 && rss > a.job.memory_limit {
-                        if a.over_mem_since_ms == 0 { a.over_mem_since_ms = wall_ms }
-                        if wall_ms - a.over_mem_since_ms >= a.job.memory_sustain * 1000u64 { over_mem = true }
-                    } else {
-                        a.over_mem_since_ms = 0
                     }
                 }
                 a.last_sample_ms = wall_ms

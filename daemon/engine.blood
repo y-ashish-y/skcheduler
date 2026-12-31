@@ -17,9 +17,7 @@ pub fn hostname_read() -> str needs { std.sys.Fs } {
 }
 
 pub fn file_size(path: str) -> u64 needs { std.sys.Fs } {
-    // Reading the file is fine for log sizes at this scale; missing files are size 0.
-    let text = std.sys.Fs.read_text(path) ?? ""
-    text.len()
+    try { std.sys.Fs.stat(path)?.len } catch { _ => 0u64 }
 }
 
 pub fn log_append_bytes(path: str, bytes: [u8]) needs { std.sys.Fs } {
@@ -219,6 +217,19 @@ pub fn event_validate(ev: Event, cats: Vec<Category>, plugins: Vec<Plugin>, loca
     .Ok(())
 }
 
+// Normalizes timing (e.g. {"crontab":"..."} -> Cronicle dimension arrays) so API and UI agree.
+pub fn normalize_event_timing(v: std.json.Value) -> Result<std.json.Value, ApiErr> {
+    let parsed = try {
+        skcheduler.core.parse_timing_value(v)?
+    } catch {
+        skcheduler.core.TimingError { message } => return .Err(api_err("timing", "Invalid timing: $message")),
+    }
+    match parsed {
+        .Some(t) => .Ok(skcheduler.core.timing_to_value(t)),
+        .None => .Ok(.Null),
+    }
+}
+
 pub fn title_of(v: std.json.Value) -> str { j_str(v, "title", "") }
 
 // ---- events ----
@@ -246,6 +257,7 @@ pub fn action_create_event(store: Shared<Mutex<SharedState>>, input: std.json.Va
             ev.api_title = caller.title.clone()
         }
         event_validate(ev, s.categories.clone(), s.plugins.clone(), s.hostname.clone())?
+        ev.timing = normalize_event_timing(ev.timing.clone())?
         let cur = floor_minute(now)
         state_set_cursor(mut s, ev.id, cur)
         s.events.push(ev.clone())
@@ -315,6 +327,7 @@ pub fn action_update_event(store: Shared<Mutex<SharedState>>, input: std.json.Va
         let ev = s.events[idx].apply(patch)
         ev.modified = now.to_u64()
         event_validate(ev, s.categories.clone(), s.plugins.clone(), s.hostname.clone())?
+        ev.timing = normalize_event_timing(ev.timing.clone())?
         s.events[idx] = ev.clone()
         db_put("event", ev.id, std.json.encode(ev.clone()))?
         if new_cursor is .Some(c) {
@@ -534,15 +547,21 @@ pub fn action_get_api_keys(store: Shared<Mutex<SharedState>>, _input: std.json.V
     .Ok(ok_json(o.finish()))
 }
 
-pub fn action_create_api_key(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock } {
+pub fn action_create_api_key(store: Shared<Mutex<SharedState>>, input: std.json.Value, caller: ApiKey) -> Result<std.json.Value, ApiErr> needs { sql.Db, std.sys.Clock, std.sys.Random } {
     require_admin(caller)?
     let patch = decode_apikey_patch(input)?
     let now = now_secs()
+    let generated_key = if j_str(input, "key", "").len() == 0 {
+        match crypto_hex_key(32u64) {
+            .Ok(k) => k,
+            .Err(msg) => return .Err(api_err("random", msg)),
+        }
+    } else { "" }
     let key_obj = Shared.with_mutex(store, |mut s: SharedState| -> Result<ApiKey, ApiErr> {
         // ApiKeyPatch holds title/description/enabled/privileges; build with defaults.
         let mut_key: str = j_str(input, "key", "")
         if mut_key.len() == 0 {
-            mut_key = random_id_hex(next_seed(mut s) ^ 0xa5a5a5a5u64, 32)
+            mut_key = generated_key.clone()
         }
         if state_find_api_key(s, mut_key) is .Some(_) { return .Err(api_err("id", "API key already exists")) }
         let title = match patch.title { .Some(t) => t.clone(), .None => "" }
@@ -1498,6 +1517,7 @@ pub fn finalize_attempt(store: Shared<Mutex<SharedState>>, job_in: Job, aborted:
         if job.description.len() == 0 { job.description = "Plugin exited with code ${job.code}".clone() }
     }
     let settings = state_settings(store)
+    let data_dir = Shared.with_mutex(store, |mut s: SharedState| -> str { s.data_dir.clone() })
     Shared.with_mutex(store, |mut s: SharedState| -> Result<(), ApiErr> {
         if find_active_index(s, job.id) is .Some(i) { let _ = s.active.remove(i) ?? Job {} }
         s.history.push(job.clone())
@@ -1518,7 +1538,7 @@ pub fn finalize_attempt(store: Shared<Mutex<SharedState>>, job_in: Job, aborted:
     let hook = if job.web_hook.len() > 0 { job.web_hook.clone() } else { settings.universal_web_hook.clone() }
     if hook.len() > 0 { send_webhook(hook, job.clone(), "job_complete".clone(), settings.base_app_url.clone()) }
     let rcpts = if job.code == 0 { job.notify_success.clone() } else { job.notify_fail.clone() }
-    if rcpts.len() > 0 && settings.smtp_hostname.len() > 0 { send_email(settings.clone(), job.clone(), rcpts) }
+    if rcpts.len() > 0 && settings.smtp_hostname.len() > 0 { send_email(settings.clone(), job.clone(), rcpts, data_dir) }
     let target = if job.code == 0 { job.chain.clone() } else { job.chain_error.clone() }
     if !job.chain_disabled && target.len() > 0 { let _ = enqueue_chain(store, target, job.clone()) }
     .Ok(())
@@ -1580,7 +1600,7 @@ pub fn action_status(store: Shared<Mutex<SharedState>>) -> std.json.Value needs 
     ok_json(o.finish())
 }
 
-pub fn dispatch_action(action: str, input: std.json.Value, caller: ApiKey, store: Shared<Mutex<SharedState>>) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Process, std.sys.Env } {
+pub fn dispatch_action(action: str, input: std.json.Value, caller: ApiKey, store: Shared<Mutex<SharedState>>) -> Result<std.json.Value, ApiErr> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, std.sys.Process, std.sys.Env } {
     if action == "status" { return .Ok(action_status(store)) }
     if action == "get_schedule" { return action_get_schedule(store, input, caller) }
     if action == "get_event" { return action_get_event(store, input, caller) }

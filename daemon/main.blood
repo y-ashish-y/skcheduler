@@ -103,11 +103,16 @@ pub fn run_cli_with_db(mode: str, data_dir: str, args: Vec<str>) -> u8 needs { s
     code
 }
 
-pub fn key_create_mode(data_dir: str, title: str) -> u8 needs { sql.Db, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+pub fn key_create_mode(data_dir: str, title: str) -> u8 needs { sql.Db, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     ensure_dir(data_dir.clone())
     let ui_key_path = "${data_dir}/ui.key"
-    let old_key = try { std.sys.Fs.read_text(ui_key_path.clone())?.trim().clone() } catch { _ => "" }
-    let key = if old_key.len() > 0 { old_key.clone() } else { random_id_hex(now_ns().to_u64() ^ 0x5bd1e995u64, 32) }
+    let key = match crypto_hex_key(32u64) {
+        .Ok(k) => k,
+        .Err(msg) => {
+            std.sys.Stdio.eprintln(msg)
+            return 1
+        },
+    }
     let done: bool = try {
         store_init()?
         let now = now_secs().to_u64()
@@ -116,7 +121,10 @@ pub fn key_create_mode(data_dir: str, title: str) -> u8 needs { sql.Db, std.sys.
             enabled: true, privileges: admin_privileges(), created: now, username: "admin".clone(),
         }
         store_put("api_key", rec.id.clone(), std.json.encode(rec.clone()))?
-        std.sys.Fs.write(ui_key_path.clone(), std.bytes.of_str("${key}\n"))?
+        // Only write ui.key when none exists yet so creating a secondary key does not clobber the UI key.
+        if !std.sys.Fs.exists(ui_key_path.clone())? {
+            std.sys.Fs.write(ui_key_path.clone(), std.bytes.of_str("${key}\n"))?
+        }
         std.sys.Stdio.write_out("${key}\n")?
         true
     } catch {
@@ -128,11 +136,11 @@ pub fn key_create_mode(data_dir: str, title: str) -> u8 needs { sql.Db, std.sys.
     }
 }
 
-pub fn load_or_seed_api_keys(data_dir: str, admin_key: str) -> Result<Vec<ApiKey>, str> needs { sql.Db, std.sys.Fs, std.sys.Clock } {
+pub fn load_or_seed_api_keys(data_dir: str, admin_key: str) -> Result<Vec<ApiKey>, str> needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let keys = try { load_api_keys()? } catch { _ => return .Err("Failed to load API keys".clone()) }
     let ui_key_path = "${data_dir}/ui.key"
     let file_key = try { std.sys.Fs.read_text(ui_key_path.clone())?.trim().clone() } catch { _ => "" }
-    let candidate = if admin_key.len() > 0 { admin_key.clone() } else if file_key.len() > 0 { file_key.clone() } else { random_id_hex(now_ns().to_u64() ^ 0x27d4eb2du64, 32) }
+    let candidate = if admin_key.len() > 0 { admin_key.clone() } else if file_key.len() > 0 { file_key.clone() } else { crypto_hex_key(32u64)? }
     let mut_found: bool = false
     for i in 0..keys.len() {
         if keys[i].key == candidate {
@@ -170,7 +178,7 @@ pub fn has_plugin(plugs: Vec<Plugin>, id: str) -> bool {
     false
 }
 
-pub fn initialize_backend(store: Shared<Mutex<SharedState>>, data_dir: str, admin_key: str, port: u16) -> Result<(), str> needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+pub fn initialize_backend(store: Shared<Mutex<SharedState>>, data_dir: str, admin_key: str, port: u16) -> Result<(), str> needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
     let init_ok: bool = try { store_init()?; true } catch { _ => false }
     if !init_ok { return .Err("Failed to initialize SQLite database".clone()) }
     let events = try { load_events()? } catch { _ => return .Err("Failed to load events".clone()) }

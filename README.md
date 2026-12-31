@@ -126,7 +126,7 @@ The child environment is the daemon environment plus uppercase, sanitized parame
 
 Stdout and stderr are appended to `<data-dir>/logs/jobs/<job_id>.log`. Complete stdout lines starting with `{` are parsed as protocol updates (`progress`, `perf`, `chain`, `chain_error`, `complete`), and shell output like `50%` updates progress. Exiting without a `complete` message uses the process exit code.
 
-On abort, timeout (re-checked every 100 ms tick) or resource limit, the daemon terminates the process group with TERM then KILL. CPU and RSS are sampled from `/proc/<pid>/stat` and `/proc/<pid>/statm` every 500 ms for the direct plugin process; `cpu_sustain` and `memory_sustain` windows are applied, and log size is checked against `log_max_size`. Retries relaunch with the same job ID and increment `attempts`; aborts and timeouts are not retried.
+On abort, timeout (re-checked every 100 ms tick) or resource limit, the daemon terminates the process group with TERM then KILL. CPU and RSS are summed across the job's entire process group (`pgrp == job.pid`, including shell children and grandchildren) from `/proc` every 500 ms; `cpu_sustain` and `memory_sustain` windows are applied, and log size is checked against `log_max_size`. Retries relaunch with the same job ID and increment `attempts`; aborts and timeouts are not retried.
 
 ### Storage and state
 
@@ -188,7 +188,6 @@ skcheduler [--api URL] [--api-key KEY] [--data-dir DIR]
 - **Single machine only:** no workers, clusters, server groups, failover, targeting or distributed locking. `target` accepts only local aliases (`local`, the local hostname, `all`, `main`, `primary`); anything else is rejected. `algo`, `multiplex` and `stagger` are stored for Cronicle API compatibility but have no multi-server behavior.
 - **Linux x86_64 only:** the prebuilt bundle targets Linux x86_64; there is no macOS or Windows packaging. The UI needs Wayland or X11 plus a Vulkan runtime, and source builds are pinned to Blood 0.0.28 and Clang 19+.
 - **No crash recovery for in-flight jobs:** schedules, history, cursors, API keys and settings persist in SQLite, but active, pending and queued jobs live in memory. A daemon crash loses their job records; children may keep running and are not reconciled on restart.
-- **Resource limits cover the direct plugin PID:** CPU/RSS sampling and limits apply to the direct process; grandchildren are killed on abort/timeout via the process group, but their CPU/RAM is not summed into job usage.
 - **Cronicle parity gaps:** the HTTP plugin lacks SSL-cert bypass and `chain_data` placeholder propagation; hidden and undeclared plugin parameters are not filtered; in-band plugin `update_job` messages are not handled (API `update_job`/`update_jobs` work); Time Machine cursor editing is API-only. There are no login accounts or roles; the API is loopback-only with API keys. See [docs/parity.md](docs/parity.md).
 
 ## Contributing & License
