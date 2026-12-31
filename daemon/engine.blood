@@ -1643,7 +1643,7 @@ pub fn action_status(store: Shared<Mutex<SharedState>>) -> std.json.Value needs 
     let uptime = if now_ms_v > started_ms { (now_ms_v - started_ms) / 1000 } else { 0 }
     let tick_age = if now_ms_v > last_tick_ms { (now_ms_v - last_tick_ms) / 1000 } else { 0 }
     let o = std.json.object()
-    o.push("version", jstrv("0.1.2"))
+    o.push("version", jstrv("0.1.3"))
     o.push("hostname", jstrv(hostname))
     o.push("ip", jstrv("127.0.0.1"))
     o.push("pid", ju64v(std.sys.Process.pid().to_u64()))

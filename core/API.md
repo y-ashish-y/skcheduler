@@ -142,7 +142,7 @@ pub fn format_local(unix_secs: i64, tz: time.TimeZone) -> str
 ### Ids and validation helpers
 
 ```blood
-pub const VERSION: str = "0.1.2"
+pub const VERSION: str = "0.1.3"
 pub fn random_id(seed: u64, len: u64) -> str
 pub fn title_valid(title: str) -> bool
 ```

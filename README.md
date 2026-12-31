@@ -51,7 +51,7 @@ Run from the extracted tarball without installing:
 /tmp/skcheduler-linux-x86_64/bin/skcheduler
 ```
 
-The launcher reuses a running `skchedulerd` on ports 3012-3023, or starts one on the first free port, and stops only a daemon it started when the window exits. Data goes to `$SKEDULER_DATA_DIR`, else `$XDG_DATA_HOME/skcheduler`, else `~/.local/share/skcheduler`.
+The launcher reuses a running `skchedulerd` on ports 3012-3023 (matching `runtime.json` when present), or starts one on the first free port, and stops only a daemon it started when the window exits. Data goes to `$SKEDULER_DATA_DIR`, else `$XDG_DATA_HOME/skcheduler`, else `~/.local/share/skcheduler`.
 
 ### Keeping skchedulerd running in the background
 
@@ -108,11 +108,11 @@ If `--api-key` is omitted, the desktop reads `<data-dir>/ui.key`; the daemon wri
 | `core/` | Pure-Blood domain model, Cronicle timing/crontab parser, IANA timezone handling and script-file helpers. |
 | `mcp-check` (`tools/mcpcheck/`) | Pure-Blood MCP client check built on Blood's `pkg/mcp/http.Client`; also bundled as `bin/mcp-check`. |
 
-Everything is written in Blood 0.0.28 (`workspace.blood` pins the toolchain). There is no Node, Go or Python runtime dependency; Python 3 is used only by `tests/e2e.py`. The current Linux x86_64 bundle is 9.0 MiB compressed; extracted binaries are 3.0 MiB (`skcheduler`), 7.5 MiB (`skchedulerd`), and 1.8 MiB (`mcp-check`).
+Everything is written in Blood 0.0.28 (`workspace.blood` pins the toolchain). There is no Node, Go or Python runtime dependency; Python 3 is used only by `tests/e2e.py`. The current Linux x86_64 bundle is 9.0 MiB compressed; extracted binaries are 3.0 MiB (`skcheduler`), 7.6 MiB (`skchedulerd`), and 1.8 MiB (`mcp-check`).
 
 ### Scheduling
 
-`skchedulerd` runs the HTTP server and scheduler in one reactor with a 100 ms tick. When the wall-clock minute advances, it evaluates each enabled schedule in its IANA timezone. The `years`/`months`/`days`/`weekdays`/`hours`/`minutes` lists are ANDed (Cronicle semantics), an omitted dimension matches all, omitted `timing` is on-demand only, and `{}` matches every minute. Crontab input is accepted as `{"crontab": "..."}`.
+`skchedulerd` runs the HTTP server and scheduler in one reactor with a 100 ms tick. When the wall-clock minute advances, it evaluates each enabled schedule in its IANA timezone. The `years`/`months`/`days`/`weekdays`/`hours`/`minutes` lists are ANDed (Cronicle semantics), an omitted dimension matches all, omitted `timing` is on-demand only, and `{}` matches every minute. Crontab input is accepted as `{"crontab": "..."}` and normalized to dimension arrays on save so the API and desktop editor stay consistent.
 
 Each event keeps a persisted cursor. With `catch_up`, missed matching minutes are queued in batches of up to 200 per event per scheduler pass; without it, missed minutes are skipped and an activity warning is logged. DST gaps skip nonexistent local times and DST folds fire once.
 
@@ -122,11 +122,11 @@ Before launch, admission checks `max_children`, category `max_concurrent`, `max_
 
 Jobs are spawned with piped stdin/stdout/stderr and their own process group. The built-in Shell plugin writes the script to `<data-dir>/jobs/<job_id>.script` (prepending `#!/bin/sh` when it has no shebang), chmods it 755 and executes it directly, so any shebang interpreter works. Custom plugins split `executable` into argv with quote handling and execute without a shell; a non-empty `uid` wraps the command in `/usr/sbin/runuser -u`.
 
-The child environment is the daemon environment plus uppercase, sanitized parameter names, `CRONICLE=0.1.2` and `JOB_*` fields. The job ID and one compact JSON line (`id`, `hostname`, `command`, `event`, `now`, `log_file`, `params` and event fields) go to stdin.
+The child environment is the daemon environment plus optional `default_env` (`KEY=VALUE` lines from Settings), uppercase sanitized parameter names, `CRONICLE=0.1.3` and `JOB_*` fields. The job ID and one compact JSON line (`id`, `hostname`, `command`, `event`, `now`, `log_file`, `params` and event fields) go to stdin.
 
-Stdout and stderr are appended to `<data-dir>/logs/jobs/<job_id>.log`. Complete stdout lines starting with `{` are parsed as protocol updates (`progress`, `perf`, `chain`, `chain_error`, `complete`), and shell output like `50%` updates progress. Exiting without a `complete` message uses the process exit code.
+Stdout and stderr are appended to `<data-dir>/logs/jobs/<job_id>.log`. Complete stdout lines starting with `{` are parsed as protocol updates (`progress`, `perf`, `chain`, `chain_error`, `complete`), and shell output like `50%` updates progress. After `complete` is received, further protocol updates are ignored and a lingering process is terminated after a 2 s grace period. Exiting without a `complete` message uses the process exit code (with the stderr tail appended on non-zero exit).
 
-On abort, timeout (re-checked every 100 ms tick) or resource limit, the daemon terminates the process group with TERM then KILL. CPU and RSS are summed across the job's entire process group (`pgrp == job.pid`, including shell children and grandchildren) from `/proc` every 500 ms; `cpu_sustain` and `memory_sustain` windows are applied, and log size is checked against `log_max_size`. Retries relaunch with the same job ID and increment `attempts`; aborts and timeouts are not retried.
+On abort, timeout (re-checked every 100 ms tick) or resource limit, the daemon terminates the process group with TERM then KILL. CPU and RSS are summed across the job's entire process group (`pgrp == job.pid`, including shell children and grandchildren) from `/proc` every 500 ms; `cpu_sustain` and `memory_sustain` windows are applied, and log size is checked via `stat` against `log_max_size` (including non-UTF-8 logs). Retries relaunch with the same job ID and increment `attempts`; aborts and timeouts are not retried.
 
 ### Storage and state
 
@@ -142,7 +142,7 @@ The data directory is `$SKEDULER_DATA_DIR` for the launcher, `--data-dir` for th
 
 Active, pending and queued jobs live in memory only. If the daemon dies, child processes in their own process groups can keep running, but their job records are not persisted or reconciled on the next start.
 
-`skchedulerd export --data-dir DIR --file backup.json` and `import --data-dir DIR --file backup.json` back up and restore configuration (schedules, categories, plugins, API keys, settings) without history or logs; stop the daemon before import and restart afterwards. History retention is controlled by `list_row_max` and `job_data_expire_days`.
+`skchedulerd export --data-dir DIR --file backup.json` and `import --data-dir DIR --file backup.json` back up and restore configuration (schedules, categories, plugins, API keys, settings) without history or logs; `import` runs inside a SQLite transaction so a failure cannot leave the database half-cleared. Stop the daemon before import and restart afterwards. `skchedulerd key create` generates a fresh CSPRNG admin key without overwriting an existing `ui.key`. History retention is controlled by `list_row_max` and `job_data_expire_days`.
 
 ### Local API and MCP
 
@@ -203,7 +203,7 @@ python3 tests/e2e.py                  # 16 scenarios, about 40s; includes a real
 python3 tests/e2e.py --skip-schedule  # skips the real minute tick
 ```
 
-`tests/e2e.py` uses only the Python 3 standard library. It starts `build/skchedulerd` against a temporary data dir and free loopback port, then covers auth, event CRUD, shell/JSON plugins, retries and chains, timeouts/abort, queues, webhooks, scheduler state, API keys, a real-minute schedule, restart persistence, the MCP endpoint including `script_path`, and the Blood `pkg/mcp/http` client (`build/mcp-check`). Build `build/mcp-check` first via `./scripts/build-linux.sh` or the command above.
+`tests/e2e.py` uses only the Python 3 standard library. It starts `build/skchedulerd` against a temporary data dir and free loopback port, then covers auth, event CRUD (including `crontab` normalization and `get_event` by title + cursor fields), shell/JSON plugins, retries and chains, timeouts/abort, process-group memory and binary log-size limits, concurrent active jobs, `update_job`/`update_jobs`, queues, webhooks (including malformed `[header:]` suffixes), scheduler state, API keys, a real-minute schedule, restart persistence, the MCP endpoint including `script_path`, and the Blood `pkg/mcp/http` client (`build/mcp-check`). Build `build/mcp-check` first via `./scripts/build-linux.sh` or the command above.
 
 Keep `docs/architecture.md` (API and job contract) and `docs/parity.md` (Cronicle v1 checklist, partial items and exclusions) in sync with behavior changes.
 

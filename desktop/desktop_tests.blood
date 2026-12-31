@@ -35,7 +35,7 @@ priv fn sample_app() -> App {
     keys.push(ApiKeyRow { key: "abcdef0123456789abcdef0123456789", title: "Desktop", description: "key", enabled: true, admin: true, created: 1767040000.0 })
     App {
         connected: true
-        server_version: "0.1.2"
+        server_version: "0.1.3"
         server_hostname: "localhost"
         master_enabled: true
         master_loaded: true

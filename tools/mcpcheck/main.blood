@@ -120,10 +120,10 @@ fn run_suite(mut c: mcp.http.Client, script_a: str, script_b: str, dir_path: str
         .Err(e) => fail CheckError { message: "server/discover failed: $e" },
     }
     let si_ok = match disc.server_info {
-        .Some(info) => info.name == "skcheduler" && info.version == "0.1.2",
+        .Some(info) => info.name == "skcheduler" && info.version == "0.1.3",
         .None => false,
     }
-    check(mut t, si_ok, "serverInfo is skcheduler 0.1.2")?
+    check(mut t, si_ok, "serverInfo is skcheduler 0.1.3")?
     check(mut t, disc.supported_versions == ["2026-07-28"], "server/discover lists only 2026-07-28")?
     check(mut t, disc.instructions is .Some(_), "server/discover includes instructions")?
 

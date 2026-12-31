@@ -1678,7 +1678,7 @@ def scenario_mcp(api, ctx):
     caps_key = "io.modelcontextprotocol/clientCapabilities"
     info_key = "io.modelcontextprotocol/clientInfo"
     server_info_key = "io.modelcontextprotocol/serverInfo"
-    expected_server_info = {"name": "skcheduler", "version": "0.1.2"}
+    expected_server_info = {"name": "skcheduler", "version": "0.1.3"}
 
     def modern(method, params=None, version=proto):
         p = dict(params or {})
@@ -1974,7 +1974,7 @@ def scenario_mcp(api, ctx):
     si = (disc.get("_meta") or {}).get(server_info_key) if isinstance(
         disc.get("_meta"), dict) else None
     assert (isinstance(si, dict) and si.get("name") == "skcheduler"
-            and si.get("version") == "0.1.2"), (
+            and si.get("version") == "0.1.3"), (
         f"server/discover _meta.serverInfo: {disc!r}")
     instructions = disc.get("instructions")
     assert isinstance(instructions, str) and instructions.strip(), (
