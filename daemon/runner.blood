@@ -371,9 +371,11 @@ pub fn parse_webhook_url(raw: str) -> (str, Vec<str>) {
         while more && remaining.starts_with("[header:") {
             let end_opt: Option<u64> = try { Option.Some(remaining.find("]")?) } catch { _ => Option.None }
             if end_opt is .Some(end) {
-                let inner = remaining[9..end].trim()
-                headers.push(inner.clone())
-                remaining = remaining[end + 1..].trim()
+                if end >= 8u64 {
+                    let inner = remaining[8u64..end].trim()
+                    if inner.len() > 0u64 { headers.push(inner.clone()) }
+                }
+                remaining = remaining[end + 1u64..].trim()
             } else {
                 more = false
             }
@@ -492,6 +494,10 @@ test "env_name_for uppercases and sanitizes" {
 test "parse_webhook_url extracts header suffix" {
     let (u, hs) = parse_webhook_url("http://127.0.0.1:8080/hook [header: X-Test: sk]")
     assert u == "http://127.0.0.1:8080/hook" && hs.len() == 1 && hs[0] == "X-Test: sk"
+    let (u2, hs2) = parse_webhook_url("http://127.0.0.1:8080/hook [header:X-NoSpace:1] [header:]")
+    assert u2 == "http://127.0.0.1:8080/hook" && hs2.len() == 1 && hs2[0] == "X-NoSpace:1"
+    let (u3, hs3) = parse_webhook_url("http://127.0.0.1:8080/hook [header:unclosed")
+    assert u3 == "http://127.0.0.1:8080/hook" && hs3.len() == 0
 }
 
 test "perf_to_string formats objects and strings" {

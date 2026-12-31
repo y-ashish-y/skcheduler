@@ -1239,28 +1239,26 @@ pub fn action_update_job(store: Shared<Mutex<SharedState>>, input: std.json.Valu
     require_priv(caller, "edit_events")?
     let id = j_str(input, "id", "")
     if id.len() == 0 { return .Err(api_err("id", "Job ID is required")) }
-    // Reject unsupported top-level keys other than id and api_key.
-    for k in j_keys(input.clone()) {
-        if k != "id" && k != "api_key" && !job_update_keys().contains(k.clone()) {
-            return .Err(api_err("validation", "Unsupported job property: $k"))
-        }
-    }
-    validate_job_updates(input.clone())?
+    let updates = j_drop_key(j_drop_key(input.clone(), "id"), "api_key")
+    validate_job_updates(updates.clone())?
     let count = Shared.with_mutex(store, |mut s: SharedState| -> Result<u64, ApiErr> {
         let mut_n: u64 = 0
         if find_active_index(s, id) is .Some(i) {
             let old = s.active[i]
-            let updated = apply_job_updates(old.clone(), input.clone())
-            if updated.retries != old.retries { updated.retries_left = updated.retries - (old.attempts - 1) }
+            let updated = apply_job_updates(old.clone(), updates.clone())
+            if updated.retries != old.retries {
+                let used_attempts = if old.attempts > 0u64 { old.attempts - 1u64 } else { 0u64 }
+                updated.retries_left = if updated.retries > used_attempts { updated.retries - used_attempts } else { 0u64 }
+            }
             s.active[i] = updated
             mut_n += 1
         }
         if find_queued_index(s, id) is .Some(i) {
-            s.queue[i] = apply_job_updates(s.queue[i].clone(), input.clone())
+            s.queue[i] = apply_job_updates(s.queue[i].clone(), updates.clone())
             mut_n += 1
         }
         if find_pending_index(s, id) is .Some(i) {
-            s.pending[i] = apply_job_updates(s.pending[i].clone(), input.clone())
+            s.pending[i] = apply_job_updates(s.pending[i].clone(), updates.clone())
             mut_n += 1
         }
         if mut_n == 0 { return .Err(api_err("no_such_job", "Active or pending job not found: $id")) }
@@ -1640,4 +1638,18 @@ test "bounded_page_end and utf8_page_bounds never overflow or split characters" 
     assert s6 == 5u64 && e6 == 5u64
     let (s7, e7) = utf8_page_bounds(text, 0u64, 0u64)
     assert s7 == 0u64 && e7 == 0u64
+}
+
+test "action_update_job accepts id/api_key and saturates retries_left" {
+    let s = SharedState {
+        active: [Job { id: "j1".clone(), event: "e1".clone(), status: "active".clone(), attempts: 3u64, retries: 4u64, retries_left: 2u64, timeout: 10u64 }],
+    }
+    let store = Shared.new_mutex<SharedState>(s)
+    defer Shared.release_mutex(move store)
+    let caller = ApiKey { title: "admin".clone(), privileges: admin_privileges() }
+    let input = std.json.Value.parse("{\"id\":\"j1\",\"api_key\":\"k\",\"timeout\":30,\"retries\":1}") ?? .Null
+    let res = action_update_job(store, input, caller)
+    assert res is .Ok(_)
+    let j = Shared.with_mutex(store, |mut st: SharedState| -> Job { st.active[0].clone() })
+    assert j.timeout == 30u64 && j.retries == 1u64 && j.retries_left == 0u64
 }

@@ -205,10 +205,10 @@ pub fn tick_step(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>) ->
         out
     })
 
-    // 1. Poll running attempts.
-    let n: u64 = running.len_linear()
-    let checked: u64 = 0
-    while checked < n {
+    // 1. Poll running attempts. Drain into a second Vec and push back so every
+    // active job is visited once per tick (and FIFO order is preserved).
+    let next_running: Vec<Active> = Vec.new_linear<Active>()
+    while running.len_linear() > 0u64 {
         let a: Active = running.pop_linear() ?? break
         let shell_builtin: bool = Shared.with_mutex(store, |mut s: SharedState| -> bool {
             match state_find_plugin(s, a.job.plugin) { .Some(i) => s.plugins[i].executable == "builtin:shell", .None => false }
@@ -292,10 +292,12 @@ pub fn tick_step(store: Shared<Mutex<SharedState>>, mut running: Vec<Active>) ->
         } else {
             // Still running: publish metadata for the API and keep the handle.
             sync_active(store, a.job.clone())
-            running.push_linear(a)
+            next_running.push_linear(a)
         }
-        checked += 1
     }
+    next_running.drain_with(|move a: Active| {
+        running.push_linear(a)
+    })
 
     // 2. Launch queued jobs in FIFO order while capacity allows.
     let taken_q: Vec<Job> = Shared.with_mutex(store, |mut s: SharedState| -> Vec<Job> {

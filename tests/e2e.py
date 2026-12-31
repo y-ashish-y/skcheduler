@@ -1235,6 +1235,40 @@ def scenario_concurrency_queue(api, ctx):
     assert str(fj.get("status", "")).lower() == "complete", (
         f"flush first job status: {fj!r}")
 
+    # Two concurrent active jobs: earlier short job must finish while later long job runs,
+    # and update_job/update_jobs must accept an active job id.
+    fast_eid = create_event(
+        api,
+        title="E2E Concurrent Fast",
+        plugin="shell",
+        category="general",
+        enabled=True,
+        params={"script": "sleep 0.4\necho fast-done"},
+    )
+    slow_eid = create_event(
+        api,
+        title="E2E Concurrent Slow",
+        plugin="shell",
+        category="general",
+        enabled=True,
+        params={"script": "sleep 10"},
+    )
+    fast_jid = api.ok("run_event", {"id": fast_eid})["ids"][0]
+    wait_active(api, fast_jid, timeout=10.0)
+    slow_jid = api.ok("run_event", {"id": slow_eid})["ids"][0]
+    wait_active(api, slow_jid, timeout=10.0)
+    api.ok("update_job", {"id": slow_jid, "timeout": 30, "retries": 0})
+    upd_many = api.ok("update_jobs", {"id": slow_jid, "updates": {"timeout": 25}})
+    assert as_int(upd_many.get("count"), "update_jobs count") == 1, f"update_jobs: {upd_many!r}"
+    fast_done = wait_job(api, fast_jid, timeout=5.0)
+    assert job_code(fast_done) == 0 and str(fast_done.get("status", "")).lower() == "complete", (
+        f"concurrent fast job starved by slow job: {fast_done!r}")
+    slow_still = get_job(api, slow_jid)
+    assert str(slow_still.get("status", "")).lower() == "active", (
+        f"slow job should still be active: {slow_still!r}")
+    api.ok("abort_job", {"id": slow_jid})
+    wait_job(api, slow_jid, timeout=10.0)
+
 
 @scenario("webhook delivery with custom header")
 def scenario_webhook(api, ctx):
@@ -1327,6 +1361,21 @@ def scenario_webhook(api, ctx):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3.0)
+
+    # Empty [header:] suffix must not crash the daemon.
+    bad_hook_eid = create_event(
+        api,
+        title="E2E Malformed Webhook Header",
+        plugin="shell",
+        category="general",
+        enabled=True,
+        web_hook="http://127.0.0.1:1/unreachable [header:]",
+        params={"script": "echo ok"},
+    )
+    bh_jid = api.ok("run_event", {"id": bad_hook_eid})["ids"][0]
+    bh_job = wait_job(api, bh_jid, timeout=15.0)
+    assert job_code(bh_job) == 0, f"malformed webhook job failed: {bh_job!r}"
+    api.ok("status")
 
 
 @scenario("scheduler master state pause/resume")
